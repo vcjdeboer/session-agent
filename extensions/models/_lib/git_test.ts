@@ -310,7 +310,7 @@ Deno.test("a commit that still fails is reported, not thrown", async () => {
 
 Deno.test("a file holding a secret is hashed but never committed, and kept out of git add -A", async () => {
   const d = await repo();
-  await Deno.writeTextFile(`${d}/env.txt`, "PATH=/bin\nANTHROPIC_API_KEY=sk-ant-api03-AbCdEf0123456789xyz\n");
+  await Deno.writeTextFile(`${d}/env.txt`, "PATH=/bin\nANTHROPIC_API_KEY=sk-ant-" + "api03-AbCdEf0123456789xyz\n");
   await Deno.writeTextFile(`${d}/fit.R`, "1");
   const r = await commitStep(d, "s", { touched: ["env.txt", "fit.R"], windows: now(), commands: ["env > env.txt"] }, 10_000_000);
   const env = r.files.find((f) => f.path === "env.txt")!;

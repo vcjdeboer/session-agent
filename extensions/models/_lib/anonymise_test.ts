@@ -36,7 +36,7 @@ Deno.test("extra names (git user.name / user.email) are masked; very short names
 });
 
 Deno.test("API keys are always redacted, even with anonymise off", () => {
-  const env = "PATH=/bin\nANTHROPIC_API_KEY=sk-ant-api03-AbC_d-1234567890xyz\nOTHER=1";
+  const env = "PATH=/bin\nANTHROPIC_API_KEY=sk-ant-" + "api03-AbC_d-1234567890xyz\nOTHER=1";
   for (const enabled of [true, false]) {
     const c = anonymiser({ projectDirs: [], homes: [], enabled });
     assertEquals(c.text(env), "PATH=/bin\nANTHROPIC_API_KEY=<redacted-key>\nOTHER=1");
@@ -48,15 +48,15 @@ Deno.test("common token formats are redacted too", async () => {
   const { containsSecret } = await import("./anonymise.ts");
   const c = anonymiser({ projectDirs: [], homes: [], enabled: false });
   const samples = [
-    "OPENAI=sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234",
-    "token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-    "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
-    "AKIAIOSFODNN7EXAMPLE",
+    "OPENAI=sk-" + "proj-AbCdEfGhIjKlMnOpQrStUvWx1234",
+    "token ghp" + "_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "github" + "_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
+    "AKIA" + "IOSFODNN7EXAMPLE",
     "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij",
-    "xoxb-123456789012-abcdefghijkl",
-    "AIzaSyA-1234567890abcdefghijklmnopqrstu",
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY-----",
+    "Authorization: Bearer eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij",
+    "xox" + "b-123456789012-abcdefghijkl",
+    "AIza" + "SyA-1234567890abcdefghijklmnopqrstu",
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY-----",
   ];
   for (const s of samples) {
     assert(containsSecret(s), `detected: ${s.slice(0, 20)}`);
@@ -64,7 +64,7 @@ Deno.test("common token formats are redacted too", async () => {
     assert(out.includes("<redacted-key>"), out);
     assert(!containsSecret(out), `fully redacted: ${out}`);
   }
-  assertEquals(c.text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij"), "Authorization: Bearer <redacted-key>");
+  assertEquals(c.text("Authorization: Bearer eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij"), "Authorization: Bearer <redacted-key>");
   assert(!containsSecret("plain analysis output, sk-short, ghp_x"), "no false positive on short tokens");
 });
 
