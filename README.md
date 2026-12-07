@@ -41,7 +41,7 @@ Prerequisites: `git`, `python3`, [swamp](https://github.com/swamp-club/swamp), a
 cd ~/my-project                                      # an existing or new project folder
 git init -b main                                     # if it is not a git repository yet
 swamp repo init
-swamp extension pull @vcjdeboer/session-agent --channel beta   # beta only for now; also installs @swamp/agent-runner
+swamp extension pull @vcjdeboer/session-agent        # also installs its dependency @swamp/agent-runner
 swamp behavior create @vcjdeboer/session-agent recorder --global-arg projectDir="$PWD"
 claude --version                                     # e.g. "2.1.337 (Claude Code)": use that number below
 swamp behavior run recorder setup --input claudeVersion=2.1.337 --input model=claude-sonnet-5-5
@@ -55,7 +55,6 @@ git add -A && git commit -m "Set up session-agent"   # so recorded steps start f
 ./agent-claude                                       # a recorded interactive conversation
 ```
 
-- **Channel.** The extension is published on the `beta` channel only; a pull without `--channel beta` stops with "has no stable version".
 - **Version.** `claudeVersion` must be exactly the version your `claude --version` prints (`2.1.337` above is only an example). The launcher refuses any other version (see below). `model` is any model id Claude Code accepts.
 - **Commit order.** `swamp vault create` writes the vault's configuration to `vaults/` (its name and type, no secret). Commit it with the setup, as above; otherwise it shows up as an outside change in every step. The key itself is stored under `.swamp/` and is never committed.
 

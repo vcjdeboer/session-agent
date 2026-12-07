@@ -231,3 +231,9 @@ Deno.test("template settings: the SessionEnd hook asks for 60 s (Claude Code's d
   const s = JSON.parse(await Deno.readTextFile(T("claude-settings.json")));
   assertEquals(s.hooks.SessionEnd[0].hooks[0].timeout, 60);
 });
+
+Deno.test("README: the extension is pulled from the stable channel (no --channel flag)", async () => {
+  const readme = await Deno.readTextFile(new URL("../../README.md", import.meta.url));
+  assert(/^swamp extension pull @vcjdeboer\/session-agent +#/m.test(readme), "plain pull line");
+  assert(!readme.includes("--channel beta"), "no beta channel instructions");
+});

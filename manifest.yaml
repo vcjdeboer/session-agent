@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@vcjdeboer/session-agent"
-version: "2026.12.07.10"
+version: "2026.12.07.11"
 license: "Apache-2.0"
 description: "Record what an AI coding agent did, step by step, as swamp data. After every agent step (when the agent is idle), `record` reads the Claude Code session transcript and writes one step record: the prompt, the agent's reply, every command it ran with its result, every file it created or changed (with a git commit), the R/Python environment it used, and one linked record per subagent. Agents are not reproducible, so they are recorded; their code can be rerun from the record. The `setup` method prepares a project from the shipped template (launchers, clean Claude profile with the recording hook, instructions, ignore rules, configuration). Headless turns run through @swamp/agent-runner (bundled `start`/`ask` workflows: run, then record, also after a failure); interactive turns through `./agent-claude`; both in a clean Claude Code profile. Part of the session-* provenance suite. Recording never calls a model."
 repository: "https://github.com/vcjdeboer/session-agent"
