@@ -1,0 +1,18 @@
+{
+  "claudeMdExcludes": ["**/.claude/CLAUDE.md"],
+  "permissions": {
+    "allow": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${SA_INTERACTIVE:-}\" = 1 ] || exit 0; cd \"$CLAUDE_PROJECT_DIR\" && swamp behavior run \"${SA_RECORDER:-recorder}\" record >> \"$CLAUDE_PROJECT_DIR/.agent-home/record.log\" 2>&1 || true"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Interactive Claude Code in this project's clean profile; every idle point is recorded (Stop hook).
+# Settings come from .agent-home/session-agent.conf, written by `swamp behavior run <recorder> setup`:
+# recorder, vault, Claude CLI version and model. The model is passed explicitly.
+# The Claude CLI must be exactly the configured version (`claude` on PATH, or SA_CLAUDE_BIN); another
+# version is refused, never used instead. Only Claude is pointed at the clean profile (CLAUDE_CONFIG_DIR);
+# HOME stays real, so swamp keeps its runtime. The clean profile has no login: the API key is read from
+# the swamp vault into the claude process only; it is never printed or written.
+set -euo pipefail
+PROJECT="$(cd "$(dirname "$0")" && pwd)"
+cd "$PROJECT"
+CONF="$PROJECT/.agent-home/session-agent.conf"
+[ -f "$CONF" ] || {
+  echo "agent-claude: no $CONF; set the project up first: swamp behavior run <recorder> setup --input claudeVersion=<version> --input model=<model>" >&2
+  exit 1
+}
+while IFS='=' read -r k v; do
+  case "$k" in SA_RECORDER | SA_VAULT | SA_CLAUDE_VERSION | SA_MODEL) printf -v "$k" '%s' "$v" ;; esac
+done <"$CONF"
+: "${SA_RECORDER:?missing in $CONF}" "${SA_VAULT:?missing in $CONF}" "${SA_CLAUDE_VERSION:?missing in $CONF}" "${SA_MODEL:?missing in $CONF}"
+
+CLAUDE_BIN="${SA_CLAUDE_BIN:-claude}"
+FOUND="$( ("$CLAUDE_BIN" --version 2>/dev/null || true) | awk 'NR == 1 { print $1 }')"
+if [ "$FOUND" != "$SA_CLAUDE_VERSION" ]; then
+  echo "agent-claude: this project uses Claude Code $SA_CLAUDE_VERSION, but $CLAUDE_BIN is ${FOUND:-not found}." >&2
+  echo "  Install that version (claude install $SA_CLAUDE_VERSION), set SA_CLAUDE_BIN to a $SA_CLAUDE_VERSION executable," >&2
+  echo "  or rerun setup with --input claudeVersion=<the version you use>." >&2
+  exit 1
+fi
+
+export SA_INTERACTIVE=1 SA_RECORDER SWAMP_REPO_DIR="$PROJECT" DISABLE_AUTOUPDATER=1
+export CLAUDE_CONFIG_DIR="$PROJECT/.agent-home/.claude"
+KEY="$( (swamp vault read-secret "$SA_VAULT" anthropic-api-key --json 2>/dev/null || true) | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    v = json.loads(raw)
+except ValueError:
+    v = raw
+if isinstance(v, dict):
+    v = v.get("value") or v.get("secret") or ""
+sys.stdout.write(str(v).strip())')"
+[ -n "$KEY" ] || { echo "agent-claude: no key in vault $SA_VAULT (swamp vault put $SA_VAULT anthropic-api-key)" >&2; exit 1; }
+ANTHROPIC_API_KEY="$KEY" exec "$CLAUDE_BIN" --model "$SA_MODEL" "$@"

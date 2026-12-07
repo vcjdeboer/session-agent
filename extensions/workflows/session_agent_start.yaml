@@ -1,0 +1,89 @@
+# Two workflows on purpose (start = new session, ask = resume). One workflow cannot leave the resume
+# optional: swamp refuses a run whose expression names an input that was not given, and
+# @swamp/agent-runner rejects an empty resumeSessionId (checked 2026-12-07).
+id: 3f1c2a64-9b7e-4d2a-8c11-5e0f6a7b9d01
+name: "@vcjdeboer/session-agent/start"
+description: >-
+  One agent turn through @swamp/agent-runner, then record everything the agent did
+  in that turn with @vcjdeboer/session-agent. The record step runs even when the
+  turn fails, so failed turns are recorded too.
+version: 1
+inputs:
+  properties:
+    runner:
+      type: string
+      description: The @swamp/agent-runner behavior (provider claude)
+    recorder:
+      type: string
+      description: The @vcjdeboer/session-agent behavior for this project
+    prompt:
+      type: string
+      description: What to ask the agent
+    projectDir:
+      type: string
+      description: Absolute path of the project folder; the agent works only here
+    model:
+      type: string
+      description: Model for the agent, for example claude-haiku-5-5
+    effort:
+      type: string
+      description: Effort level (low, medium, high, xhigh, max)
+  required:
+    - runner
+    - recorder
+    - prompt
+    - projectDir
+jobs:
+  - name: agent
+    description: Run one agent turn in the project folder
+    steps:
+      - name: run
+        task:
+          type: model_method
+          modelIdOrName: "${{ inputs.runner }}"
+          methodName: run
+          inputs:
+            prompt: "${{ inputs.prompt }}"
+            model: "${{ inputs.model }}"
+            effort: "${{ inputs.effort }}"
+            readOnly: false
+            workingDir: "${{ inputs.projectDir }}"
+            providerConfig:
+              claude:
+                allowedTools:
+                  - Bash
+                  - Read
+                  - Write
+                  - Edit
+                  - Glob
+                  - Grep
+                  - Agent
+    dependsOn: []
+  - name: record
+    description: Record the turn (prompt, reply, commands, files, environment, subagents)
+    dependsOn:
+      - job: agent
+        condition:
+          type: completed
+    steps:
+      - name: record
+        task:
+          type: model_method
+          modelIdOrName: "${{ inputs.recorder }}"
+          methodName: record
+          inputs:
+            # the run result of the agent step; empty when it wrote none (the turn is recorded either way)
+            run: "${{ has(steps.run.outputs) ? steps.run.outputs : {} }}"
+      # agent-runner returns normally when the CLI fails (it stores the nonzero exitCode), so the
+      # workflow checks the result after recording: a failed or capacity-stopped turn fails the run.
+      - name: agent-succeeded
+        dependsOn:
+          - step: record
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: >-
+            has(steps.run.outputs) && steps.run.outputs.exitCode == 0 && !(has(steps.run.outputs.capacityStop) && steps.run.outputs.capacityStop)
+          message: >-
+            The agent turn did not succeed (no run result, a nonzero exit code or a capacity stop); it was recorded anyway.

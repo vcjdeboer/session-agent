@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# One recorded headless agent turn: ./ask "your prompt"
+#
+# The turn runs through the bundled workflows: @swamp/agent-runner (the runner behavior set by setup)
+# runs the pinned Claude Code CLI with a controlled environment and stores its run result; then
+# @vcjdeboer/session-agent records everything the agent did, also when the turn failed. The agent
+# behavior reads the API key from the vault itself. Claude uses this project's clean profile
+# (CLAUDE_CONFIG_DIR=.agent-home/.claude, forwarded by agent-runner); your real HOME is kept, so swamp
+# keeps its own login and runtime.
+set -euo pipefail
+PROJECT="$(cd "$(dirname "$0")" && pwd)"
+PROMPT="${1:?usage: ./ask \"<prompt>\"}"
+# recorder, vault, runner, Claude CLI version and model: from setup (.agent-home/session-agent.conf)
+CONF="$PROJECT/.agent-home/session-agent.conf"
+[ -f "$CONF" ] || {
+  echo "ask: no $CONF; set the project up first: swamp behavior run <recorder> setup --input claudeVersion=<version> --input model=<model>" >&2
+  exit 1
+}
+while IFS='=' read -r k v; do
+  case "$k" in SA_RECORDER | SA_VAULT | SA_RUNNER | SA_CLAUDE_VERSION | SA_MODEL) printf -v "$k" '%s' "$v" ;; esac
+done <"$CONF"
+: "${SA_RECORDER:?missing in $CONF}" "${SA_VAULT:?missing in $CONF}" "${SA_RUNNER:?missing in $CONF}" "${SA_CLAUDE_VERSION:?missing in $CONF}" "${SA_MODEL:?missing in $CONF}"
+RUNNER="$SA_RUNNER"
+RECORDER="$SA_RECORDER"
+MODEL="$SA_MODEL"
+EFFORT="${SA_EFFORT:-medium}"
+export SWAMP_REPO_DIR="$PROJECT"
+
+# The agent behavior downloads and runs the Claude CLI version it pins: it must be the configured one.
+PINNED="$(swamp behavior get "$RUNNER" --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["globalArguments"]["version"])
+except Exception:
+    pass' || true)"
+if [ "$PINNED" != "$SA_CLAUDE_VERSION" ]; then
+  echo "ask: the agent behavior \"$RUNNER\" must pin Claude Code $SA_CLAUDE_VERSION (it pins: ${PINNED:-nothing, or it does not exist}). Create it with:" >&2
+  echo "  swamp behavior create @swamp/agent-runner $RUNNER --global-arg provider=claude --global-arg version=$SA_CLAUDE_VERSION --global-arg 'apiKey=\${{ vault.get(\"$SA_VAULT\", \"anthropic-api-key\") }}'" >&2
+  exit 1
+fi
+export CLAUDE_CONFIG_DIR="$PROJECT/.agent-home/.claude"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+
+# The session to continue, as stored by the recorder (empty on the first turn).
+# Parsed as JSON; anything that is not a single session-id-shaped string means "no session yet".
+SID="$(swamp data query "behavior(\"$RECORDER\") && name == \"_global\"" \
+  --select 'content.askSessionId' --single --json 2>/dev/null | python3 -c '
+import json, re, sys
+try:
+    v = json.loads(sys.stdin.read())
+except ValueError:
+    v = None
+if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", v):
+    sys.stdout.write(v)' || true)"
+[ "${SA_NEW_SESSION:-}" = 1 ] && SID=""
+
+# Workflow inputs as a file: the prompt is data, never parsed by the shell or as a CLI option.
+INPUTS="$(mktemp)"
+trap 'rm -f "$INPUTS"' EXIT
+python3 - "$INPUTS" "$PROMPT" "$RUNNER" "$RECORDER" "$PROJECT" "$MODEL" "$EFFORT" "$SID" <<'PY'
+import json, sys
+out, prompt, runner, recorder, project, model, effort, sid = sys.argv[1:9]
+d = {"prompt": prompt, "runner": runner, "recorder": recorder, "projectDir": project, "model": model, "effort": effort}
+if sid:
+    d["resumeSessionId"] = sid
+json.dump(d, open(out, "w"))
+PY
+WF="@vcjdeboer/session-agent/start"
+[ -n "$SID" ] && WF="@vcjdeboer/session-agent/ask"
+# This call's identity: every record the run writes is tagged with it.
+TURN="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+set +e
+swamp workflow run "$WF" --input-file "$INPUTS" --tag "turn=$TURN"
+STATUS=$?
+set -e
+
+# Show this call's reply: the run result tagged with this turn. Nothing when the run wrote none
+# (never an older answer).
+swamp data query "specName == \"runResult\" && tags.turn == \"$TURN\"" \
+  --select 'content.output' --json 2>/dev/null |
+  python3 -c 'import json,sys; r=json.load(sys.stdin).get("results") or []; r and print(r[0])' || true
+exit $STATUS

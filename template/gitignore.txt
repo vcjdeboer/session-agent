@@ -1,0 +1,13 @@
+# Agent transcripts and caches stay out of git (they are recorded in swamp);
+# the clean profile's settings.json and the session-agent configuration are tracked.
+.agent-home/*
+!.agent-home/session-agent.conf
+!.agent-home/.claude/
+.agent-home/.claude/*
+!.agent-home/.claude/settings.json
+
+# Input data: hashed in the step records, never committed.
+/data/
+
+# Anonymised transcript copies for publication (exportTranscripts default).
+/export/
