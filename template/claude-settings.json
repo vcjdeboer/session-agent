@@ -13,6 +13,17 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 60,
+            "command": "[ \"${SA_INTERACTIVE:-}\" = 1 ] || exit 0; cd \"$CLAUDE_PROJECT_DIR\" && swamp behavior run \"${SA_RECORDER:-recorder}\" record >> \"$CLAUDE_PROJECT_DIR/.agent-home/record.log\" 2>&1 || true"
+          }
+        ]
+      }
     ]
   }
 }

@@ -71,7 +71,7 @@ The recorder name is the behavior's name. `setup` writes, from the files shipped
 | File | What |
 |---|---|
 | `agent-claude`, `ask` | the launchers |
-| `.agent-home/.claude/settings.json` | the clean Claude profile: the allow-list (shell, file read/write/edit, search, subagents), the recording Stop hook, and `claudeMdExcludes` |
+| `.agent-home/.claude/settings.json` | the clean Claude profile: the allow-list (shell, file read/write/edit, search, subagents), the recording hooks (Stop and SessionEnd), and `claudeMdExcludes` |
 | `CLAUDE.md` | the project instructions, as a marked `session-agent` block |
 | `.gitignore` | ignore rules (transcripts, `data/`, `export/`), as a marked block |
 | `.agent-home/session-agent.conf` | recorder, vault, runner, Claude version, model; tracked by git |
@@ -114,7 +114,7 @@ Then:
   - Settings: from `.agent-home/session-agent.conf` (set by `setup`); `SA_EFFORT` (default `medium`).
   - agent-runner must forward `CLAUDE_CONFIG_DIR` to Claude, so the agent uses the project's clean profile. Until a release does (Lab feature request #5458), use a local copy of agent-runner with `CLAUDE_CONFIG_DIR` added to `FORWARDED_ENV_VARS` in its `_lib/runner.ts` (see `docs/upstream/agent-runner-issue.md`).
   - agent-runner starts Claude with a cleared environment: it passes `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `USER` and a few others, but not variables such as `R_LIBS_USER`, `VIRTUAL_ENV`, `CONDA_PREFIX` or `PYTHONPATH`. R and Python on your `PATH` work; call a project environment by its path (`.venv/bin/python`) or through the project's own setup (`renv` via `.Rprofile`). The recorded environment is captured in the recorder's environment, so keep project environments path-based for both to agree.
-- `./agent-claude` runs interactive Claude Code in the same profile. A Stop hook records every idle point.
+- `./agent-claude` runs interactive Claude Code in the same profile. A Stop hook records every idle point, and a SessionEnd hook records once more when the session closes. A project set up with an earlier version gets the SessionEnd hook by rerunning `setup`.
 - `swamp behavior run recorder record` records manually; it is safe to repeat. Only one record runs at a time: it holds an OS file lock on `.agent-home/record.lock`, which the system releases when the run ends, also after a crash. An overlapping record skips and the next catches up; a record for an `ask` turn waits up to 30 s instead.
 - `swamp behavior run recorder report` writes a readable Markdown summary per session to `export/report.md` (`--input outFile=…` for another place).
 
@@ -127,7 +127,8 @@ Long sessions:
 - A subagent that ends by handing its report back (`SubagentHandback`) is finished, and that report is its `output`.
 - **Forked sessions** (`--fork-session`) start with a copy of the parent's history. Those copied steps are not recorded again.
 - **Compaction** (`/compact` or automatic) adds no steps of its own.
-- **Interrupting (Ctrl+C / Esc).** An interrupted turn does not reach an idle point, so the Stop hook does not run then. The turn is recorded at the next idle point (after your next prompt), as its own step with `status: interrupted`. Files its interrupted command wrote up to the interruption belong to that step.
+- **Interrupting (Ctrl+C / Esc).** An interrupted turn does not reach an idle point, so the Stop hook does not run then. The turn is recorded at the next record: after your next prompt, or when the session closes (SessionEnd), as its own step with `status: interrupted`. Files its interrupted command wrote up to the interruption belong to that step.
+- **Resuming** (`--continue`, `--resume`): the placeholder turn Claude Code writes on resume ("No response requested.", model `<synthetic>`) is not a step.
 - **`/btw` side questions** are not written to the session transcript, so they are not recorded.
 - **`/model`** changes the model for the following turns; each step's `model` shows the model that answered. Claude Code may also save the choice in the project profile's `settings.json`, which then appears as an outside change.
 - **Errors are per tool call.** `isError` on a command is Claude Code's flag for the whole Bash call: a command that fails inside a chain whose last command succeeds (`python3 fails.py; echo done`) has `isError: false`, and the failure is only in its `result`.

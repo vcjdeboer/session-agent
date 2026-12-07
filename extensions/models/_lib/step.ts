@@ -104,13 +104,16 @@ async function draftFrom(
   const finished = !!last &&
     (COMPLETE.has(String(last.message?.stop_reason)) || !!hb);
   // The final group may still be running; an earlier one was necessarily idle (a prompt followed).
-  if (!finished && isFinal) return null;
+  // An interruption marker ends it too (the session may close right after Ctrl+C).
+  if (!finished && isFinal && !isIdle(es, "prompt")) return null;
 
   const results = new Map<
     string,
     { text: string; isError: boolean; at?: string }
   >();
   for (const e of es) {
+    // Only real user entries carry results (api-request-blob entries hold untimed copies).
+    if (e.type !== "user") continue;
     for (const b of blocks(e)) {
       if (b.type === "tool_result") {
         results.set(String(b.tool_use_id), {
@@ -380,6 +383,8 @@ export async function buildSteps(
     if (g.trigger !== "prompt" && !g.es.some((e) => e.type === "assistant")) {
       continue;
     }
+    // Claude Code's own placeholder turn on resume ("No response requested."): no prompt, no model.
+    if (g.trigger === "continuation" && isSyntheticOnly(g.es)) continue;
     const d = await draftFrom(
       g.es,
       g.input,
@@ -391,6 +396,18 @@ export async function buildSteps(
     if (d) out.push({ ...d, trigger: g.trigger });
   }
   return out;
+}
+
+/** Claude Code's resume placeholder: only synthetic "No response requested." (error notices are kept). */
+function isSyntheticOnly(es: Entry[]): boolean {
+  const as = es.filter((e) => e.type === "assistant");
+  return as.length > 0 &&
+    as.every((e) =>
+      e.message?.model === "<synthetic>" &&
+      blocks(e).every((b) =>
+        b.type === "text" && String(b.text).trim() === "No response requested."
+      )
+    );
 }
 
 /** The latest of some ISO timestamps (undefined when none parse). */
@@ -429,6 +446,7 @@ export function activityOf(
 } {
   const ends = new Map<string, number>();
   for (const e of es) {
+    if (e.type !== "user") continue; // api-request-blob entries hold untimed copies
     for (const b of blocks(e)) {
       if (b.type === "tool_result") {
         ends.set(String(b.tool_use_id), Date.parse(e.timestamp ?? ""));

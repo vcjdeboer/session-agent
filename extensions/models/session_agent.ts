@@ -126,10 +126,15 @@ export const RecordArgsSchema = z.object({
  */
 export const model = {
   type: "@vcjdeboer/session-agent",
-  version: "2026.12.07.9",
+  version: "2026.12.07.10",
   upgrades: [
     {
       toVersion: "2026.12.07.9",
+      description: "Version bump, no global-argument changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.07.10",
       description: "Version bump, no global-argument changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },

@@ -149,3 +149,27 @@ Deno.test("setup refuses a project that is not a git repository, or not the swam
   const other = await Deno.makeTempDir();
   await assertRejects(() => setup(ARGS, { ...g.ctx, repoDir: other }), Error, "projectDir");
 });
+
+Deno.test("setup merges the SessionEnd recording hook once, keeping the user's own SessionEnd hooks", async () => {
+  const { dir, ctx } = await fresh();
+  await Deno.mkdir(`${dir}/.agent-home/.claude`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/.agent-home/.claude/settings.json`, JSON.stringify({ hooks: { SessionEnd: [{ hooks: [{ type: "command", command: "echo bye" }] }] } }));
+  await setup(ARGS, ctx);
+  await setup(ARGS, ctx);
+  const s = JSON.parse(await read(dir, ".agent-home/.claude/settings.json"));
+  const cmds = s.hooks.SessionEnd.flatMap((h: { hooks: { command: string }[] }) => h.hooks.map((x) => x.command));
+  assertEquals(cmds.length, 2, JSON.stringify(cmds));
+  assertEquals(cmds[0], "echo bye");
+  assert(cmds[1].includes("SA_INTERACTIVE") && cmds[1].includes(" record"));
+  assertEquals(s.hooks.Stop.length, 1, "Stop hook still once");
+});
+
+Deno.test("setup tolerates hook entries of an unexpected shape, keeping them", async () => {
+  const { dir, ctx } = await fresh();
+  await Deno.mkdir(`${dir}/.agent-home/.claude`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/.agent-home/.claude/settings.json`, JSON.stringify({ hooks: { Stop: [null, { hooks: "x" }, { hooks: [null] }] } }));
+  await setup(ARGS, ctx);
+  const s = JSON.parse(await read(dir, ".agent-home/.claude/settings.json"));
+  const ours = s.hooks.Stop.filter((e: { hooks?: unknown }) => Array.isArray(e?.hooks) && (e.hooks as { command?: string }[]).some((h) => h?.command?.includes("SA_INTERACTIVE")));
+  assertEquals(ours.length, 1);
+});

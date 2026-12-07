@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { type Entry, toEntry } from "./transcript.ts";
-import { buildSteps } from "./step.ts";
+import { activityOf, buildSteps } from "./step.ts";
 
 let n = 0;
 const ent = (raw: Record<string, unknown>): Entry => {
@@ -282,4 +282,62 @@ Deno.test("an interrupted step ends no earlier than its interrupted command (fil
   const [s] = await buildSteps(es, "/tmp/none", 0, "/p");
   assertEquals(s.status, "interrupted");
   assert(Date.parse(s.endedAt!) >= Date.parse(s.commands[0].endedAt!), `step end ${s.endedAt} before command end ${s.commands[0].endedAt}`);
+});
+
+// Claude Code 2.1.33x writes api-request-blob entries: untimed copies of earlier tool_use / tool_result blocks.
+const blob = (content: unknown[]) => toEntry({ type: "api-request-blob", hash: "h", sessionId: "s", message: { role: "user", content } });
+
+Deno.test("an api-request-blob copy of a tool result does not erase the command's end time", async () => {
+  const es = [
+    prompt("run it"), ...asst("b1", [{ type: "tool_use", id: "tb", name: "Bash", input: { command: "python3 run.py" } }], "tool_use"),
+    result("tb", "done"),
+    blob([{ type: "tool_use", id: "tb", name: "Bash", input: { command: "python3 run.py" } }, { type: "tool_result", tool_use_id: "tb", content: "done" }]),
+    ...asst("b2", [{ type: "text", text: "ok" }], "end_turn"),
+  ];
+  const [s] = await buildSteps(es, "/tmp/none", 0, "/p");
+  assert(s.commands[0].endedAt, "endedAt kept");
+  assertEquals(s.commands[0].result, "done");
+  const a = activityOf(es, "/p");
+  assertEquals(a.windows.length, 1, "the blob's tool_use copy is not a second command");
+  assert(Number.isFinite(a.windows[0][1]) && a.windows[0][1] - a.windows[0][0] < 60_000, "window closed at the real result");
+});
+
+Deno.test("an interrupted last turn is recorded at once (the session may end right after Ctrl+C)", async () => {
+  const es = [
+    prompt("slow job"), ...asst("x1", [{ type: "tool_use", id: "tx", name: "Bash", input: { command: "python3 slow.py" } }], "tool_use"),
+    result("tx", "The user doesn't want to proceed with this tool use.", true),
+    ent({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } }),
+  ];
+  const steps = await buildSteps(es, "/tmp/none", 0, "/p");
+  assertEquals(steps.map((s) => [s.status, s.commands.length]), [["interrupted", 1]]);
+});
+
+Deno.test("a still-running last turn is still not recorded", async () => {
+  const es = [prompt("slow job"), ...asst("y1", [{ type: "tool_use", id: "ty", name: "Bash", input: { command: "python3 slow.py" } }], "tool_use")];
+  assertEquals((await buildSteps(es, "/tmp/none", 0, "/p")).length, 0);
+});
+
+Deno.test("the synthetic turn Claude Code writes on resume is not a step; a synthetic reply to a prompt is", async () => {
+  const synth = (id: string, text: string) =>
+    ent({ type: "assistant", message: { id, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }], stop_reason: "stop_sequence", usage: {} } });
+  const es = [
+    prompt("slow job"), ...asst("z1", [{ type: "tool_use", id: "tz", name: "Bash", input: { command: "python3 slow.py" } }], "tool_use"),
+    result("tz", "rejected", true),
+    ent({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } }),
+    synth("z2", "No response requested."), // --continue
+    prompt("continue"), synth("z3", "API Error: overloaded"),
+  ];
+  const steps = await buildSteps(es, "/tmp/none", 0, "/p");
+  assertEquals(steps.map((s) => [s.index, s.trigger, s.input, s.output]), [
+    [0, "prompt", "slow job", ""],
+    [1, "prompt", "continue", "API Error: overloaded"],
+  ]);
+});
+
+Deno.test("a synthetic error notice standing alone is still recorded; only the resume placeholder is skipped", async () => {
+  const synth = (id: string, text: string) =>
+    ent({ type: "assistant", message: { id, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }], stop_reason: "stop_sequence", usage: {} } });
+  const es = [prompt("q"), ...asst("e1", [{ type: "text", text: "a" }], "end_turn"), synth("e2", "API Error: Connection lost")];
+  const steps = await buildSteps(es, "/tmp/none", 0, "/p");
+  assertEquals(steps.map((s) => [s.trigger, s.output]), [["prompt", "a"], ["continuation", "API Error: Connection lost"]]);
 });

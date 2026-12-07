@@ -137,14 +137,29 @@ async function settings(
     ...(cur.permissions ?? {}),
     allow: union(cur.permissions?.allow, shipped.permissions?.allow),
   };
-  const ourStop = shipped.hooks?.Stop ?? [];
-  const kept = (Array.isArray(cur.hooks?.Stop) ? cur.hooks!.Stop : [])
-    .map((e) => ({
-      ...e,
-      hooks: (e.hooks ?? []).filter((h) => !isOurHook(h.command)),
-    }))
-    .filter((e) => e.hooks.length);
-  next.hooks = { ...(cur.hooks ?? {}), Stop: [...kept, ...ourStop] };
+  // Each shipped hook event (Stop, SessionEnd): the user's own hooks kept, ours replaced once.
+  // Entries of an unexpected shape are kept as they are.
+  const curHooks = cur.hooks && typeof cur.hooks === "object" &&
+      !Array.isArray(cur.hooks)
+    ? cur.hooks
+    : {};
+  next.hooks = { ...curHooks };
+  for (const [event, ours] of Object.entries(shipped.hooks ?? {})) {
+    const have: unknown = curHooks[event];
+    const kept = (Array.isArray(have) ? have : [])
+      .map((e) =>
+        e && typeof e === "object" && Array.isArray(e.hooks)
+          ? {
+            ...e,
+            hooks: e.hooks.filter((h: { command?: unknown } | null) =>
+              !isOurHook(h?.command)
+            ),
+          }
+          : e
+      )
+      .filter((e) => !(e && Array.isArray(e.hooks) && !e.hooks.length));
+    next.hooks[event] = [...kept, ...ours];
+  }
   next.claudeMdExcludes = union(cur.claudeMdExcludes, shipped.claudeMdExcludes);
   if (JSON.stringify(next) === JSON.stringify(cur)) {
     return { path, action: "unchanged" };

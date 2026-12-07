@@ -221,3 +221,13 @@ Deno.test("ask's first turn works on stock macOS bash 3.2 (empty array under set
   if (Deno.build.os !== "darwin") return;
   assertEquals(resumeOf(await askWithQueryOutput("null\n", "/bin/bash")), null);
 });
+
+Deno.test("template settings: the same recording hook also runs at SessionEnd (an interrupted last turn)", async () => {
+  const s = JSON.parse(await Deno.readTextFile(T("claude-settings.json")));
+  assertEquals(s.hooks.SessionEnd?.[0]?.hooks?.[0]?.command, s.hooks.Stop[0].hooks[0].command);
+});
+
+Deno.test("template settings: the SessionEnd hook asks for 60 s (Claude Code's default there is 1.5 s)", async () => {
+  const s = JSON.parse(await Deno.readTextFile(T("claude-settings.json")));
+  assertEquals(s.hooks.SessionEnd[0].hooks[0].timeout, 60);
+});
