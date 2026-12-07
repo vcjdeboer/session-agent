@@ -70,6 +70,19 @@ Deno.test("session_agent: record method is wired", () => {
   assertEquals(typeof m.methods.record?.execute, "function");
 });
 
+Deno.test("record's run argument: no passthrough; usage keeps every token count agent-runner reports", async () => {
+  const { RecordArgsSchema } = await import("./session_agent.ts");
+  const run = {
+    output: "reply", exitCode: 0, sessionId: "s1", workingDir: "/w",
+    usage: { inputTokens: 5, outputTokens: 7, costUsd: 0.01, byModel: { m: { inputTokens: 5 } } },
+  };
+  const parsed = RecordArgsSchema.parse({ run }).run!;
+  assertEquals(parsed.usage, run.usage, "usage kept whole");
+  assertEquals([parsed.sessionId, parsed.exitCode], ["s1", 0]);
+  assertEquals("output" in parsed, false, "fields record does not use are not carried");
+  assertEquals(RecordArgsSchema.safeParse({ run: { usage: { costUsd: "free" } } }).success, false, "costUsd must be a number");
+});
+
 Deno.test("manifest: Apache-2.0 licence; headless turns through @swamp/agent-runner and the two bundled workflows", async () => {
   const text = await Deno.readTextFile(new URL("../../manifest.yaml", import.meta.url));
   assert(text.includes('license: "Apache-2.0"'), "licence Apache-2.0");

@@ -37,6 +37,8 @@ async function git(
   dir: string,
   args: string[],
 ): Promise<{ ok: boolean; out: string; err: string }> {
+  // git with fixed subcommands; arguments as an array (no shell).
+  // swamp-quality-ignore deno-command
   const o = await new Deno.Command("git", {
     args,
     cwd: dir,
@@ -102,6 +104,8 @@ async function filesOfCommit(dir: string, sha: string): Promise<FileRecord[]> {
       });
       continue;
     }
+    // git show of a path from git's own output; arguments as an array (no shell).
+    // swamp-quality-ignore deno-command
     const blob = await new Deno.Command("git", {
       args: ["show", `${sha}:${path}`],
       cwd: dir,

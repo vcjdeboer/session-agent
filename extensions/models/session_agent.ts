@@ -100,9 +100,14 @@ export const RecordArgsSchema = z.object({
     capacityStop: z.boolean().optional().describe(
       "The run stopped on a usage limit, rate limit or overload",
     ),
-    usage: z.object({ costUsd: z.number().optional() }).passthrough().optional()
+    // Kept whole (token counts per model vary by provider); only costUsd is read.
+    usage: z.record(z.string(), z.unknown())
+      .refine((u) => u.costUsd === undefined || typeof u.costUsd === "number", {
+        message: "usage.costUsd must be a number",
+      })
+      .optional()
       .describe("Token usage and cost, as agent-runner reports it"),
-  }).passthrough().optional().describe(
+  }).optional().describe(
     "The @swamp/agent-runner run result of this turn (the workflows pass steps.run.outputs); attached to the session's newest step",
   ),
 });
@@ -374,6 +379,8 @@ async function anonymiserFor(
   const names: string[] = [];
   for (const key of ["user.name", "user.email"]) {
     try {
+      // git config --get with a fixed key; arguments as an array (no shell).
+      // swamp-quality-ignore deno-command
       const o = await new Deno.Command("git", {
         args: ["config", "--get", key],
         cwd: projectDir,
@@ -408,12 +415,15 @@ async function setup(
   args: z.infer<typeof SetupArgsSchema>,
   ctx: RecordContext,
 ): Promise<MethodResult> {
+  ctx.logger.info("setup: preparing the project for recorded conversations");
   const { projectDir } = locations(ctx.globalArgs);
   if (!ctx.extensionFile) {
     throw new Error(
       "setup needs swamp's extensionFile() to find the shipped template files",
     );
   }
+  // git rev-parse with fixed arguments (no shell): projectDir must be a git repository root.
+  // swamp-quality-ignore deno-command
   const top = await new Deno.Command("git", {
     args: ["rev-parse", "--show-toplevel"],
     cwd: projectDir,
@@ -484,6 +494,7 @@ async function report(
   args: z.infer<typeof ReportArgsSchema>,
   ctx: RecordContext,
 ): Promise<MethodResult> {
+  ctx.logger.info("report: summarising the recorded steps");
   const { projectDir } = locations(ctx.globalArgs);
   const read = (name: string) => ctx.readResource(name);
   const total = Number(((await read(GLOBAL)) ?? {}).nextStepIndex ?? 0);
@@ -553,8 +564,10 @@ async function report(
   await Deno.mkdir(out.replace(/\/[^/]+$/, ""), { recursive: true });
   await Deno.writeTextFile(out, lines.join("\n") + "\n");
   ctx.logger.info(
-    `report: ${all.length} steps in ${sessions.size} session(s)`,
+    "report: {steps} steps in {sessions} session(s), written to {outFile}",
     {
+      steps: all.length,
+      sessions: sessions.size,
       outFile: out.startsWith(projectDir)
         ? `<project>${out.slice(projectDir.length)}`
         : "(outside project)",
@@ -567,6 +580,7 @@ async function exportTranscripts(
   args: z.infer<typeof ExportArgsSchema>,
   ctx: RecordContext,
 ): Promise<MethodResult> {
+  ctx.logger.info("exportTranscripts: writing anonymised transcript copies");
   const { projectDir, tdir } = locations(ctx.globalArgs);
   // Export is for publication: always anonymised, whatever the record setting.
   const anon = await anonymiserFor(
@@ -596,7 +610,8 @@ async function exportTranscripts(
   } catch (e) {
     if (!(e instanceof Deno.errors.NotFound)) throw e;
   }
-  ctx.logger.info(`exported ${n} anonymised transcript files`, {
+  ctx.logger.info("exported {count} anonymised transcript files to {outDir}", {
+    count: n,
     outDir: anon.text(out),
   });
   return { dataHandles: [] };
@@ -650,6 +665,7 @@ async function record(
   ctx: RecordContext,
 ): Promise<MethodResult> {
   ctx.signal.throwIfAborted(); // a cancelled run writes nothing
+  ctx.logger.info("record: reading the session transcripts for new steps");
   const { projectDir } = locations(ctx.globalArgs);
   await Deno.mkdir(`${projectDir}/.agent-home`, { recursive: true });
   const wait = args.run !== undefined ? LOCK_WAIT_MS : 0;
@@ -926,7 +942,7 @@ async function recordUnlocked(
             } satisfies SubagentTurnRecord,
           ),
         );
-        ctx.logger.info(`recorded late subagent ${sn}`);
+        ctx.logger.info("recorded late subagent {name}", { name: sn });
         p.count++;
         p.endByte = s.endByte ?? p.endByte;
         changed = true;
@@ -1052,16 +1068,21 @@ async function recordUnlocked(
       prog.lastStepBySession[d.sessionId] = name;
       if (d.startUuid) prog.seen.add(await seenId(d.startUuid));
       await saveGlobal();
-      ctx.logger.info(`recorded ${name}`, {
-        commands: d.commands.length,
-        files: files.length,
-        subagents: subNames.length,
-      });
+      ctx.logger.info(
+        "recorded {name}: {commands} command(s), {files} file(s), {subagents} subagent(s)",
+        {
+          name,
+          commands: d.commands.length,
+          files: files.length,
+          subagents: subNames.length,
+        },
+      );
     }
     if (copied) {
       await saveGlobal();
       ctx.logger.info(
-        `skipped ${copied} step(s) copied from an earlier session (fork)`,
+        "skipped {count} step(s) copied from an earlier session (fork)",
+        { count: copied },
       );
     }
   }
@@ -1091,7 +1112,9 @@ async function recordUnlocked(
       sessionId: m.sessionId,
       exitCode: m.exitCode,
       ...(m.capacityStop ? { capacityStop: true } : {}),
-      costUsd: m.usage?.costUsd,
+      costUsd: typeof m.usage?.costUsd === "number"
+        ? m.usage.costUsd
+        : undefined,
       usage: m.usage,
     };
     // The run belongs to its own session's last step, also when an earlier call recorded that step.
@@ -1109,11 +1132,15 @@ async function recordUnlocked(
       const i = handles.findLastIndex((h) => h.name === target);
       if (i >= 0) handles[i] = step;
       else handles.push(step);
-    } else {ctx.logger.info(
-        `run metadata for session ${
-          sid ?? "?"
-        } matches no recorded step; not attached`,
-      );}
+    } else {
+      ctx.logger.info(
+        "run metadata for session {session} matches no recorded step; not attached",
+        { session: sid ?? "?" },
+      );
+    }
   }
+  ctx.logger.info("record done: {count} record(s) written", {
+    count: handles.length,
+  });
   return { dataHandles: handles };
 }

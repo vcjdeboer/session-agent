@@ -168,6 +168,18 @@ Known limits of this rule:
 - Some tools keep the original modification time: `cp -p`, `tar x`, `unzip`, `rsync -a`. The recorder keeps a baseline: what was uncommitted at the previous record. A file that is new since then but older than it must come from such a copy. It goes to the step whose commands were running when the copy was made (its inode change time, which a copy cannot keep). On the very first record there is no baseline yet, and such files are reported in `changedOutsideStep`. A file you create with an old date yourself between two records looks the same and is committed with the step.
 - Deletions done inside R/Python (`unlink()`, `os.remove()`) are not attributed to the step.
 
+## Subprocesses
+
+The extension starts these programs, always with an argument list (never through a shell) and never with a secret:
+
+| Program | When | Arguments |
+|---|---|---|
+| `git` | `record`, `setup` | fixed subcommands (`status`, `add`, `commit --only`, `show`, `rev-parse`, `config --get user.name`/`user.email`) with paths that come from git's own output or the step's records; commits run with hooks and signing turned off |
+| `Rscript` | `record`, when a step ran R | a fixed script that prints the R version and the installed packages; 60 s timeout |
+| `python` | `record`, when a step ran Python | the same interpreter the agent ran (only names `python`, `python3`, `python3.x`, possibly with a path such as `.venv/bin/python`), with a fixed script that prints its version and installed packages; 60 s timeout |
+
+The launchers (`agent-claude`, `ask`) run `swamp`, `python3` and the configured `claude`.
+
 ## Design principles
 
 - **Record, don't constrain.** No containers, enforced execution paths or blocking hooks: the agent works as it likes, and the record says what it did. Reviewing or publishing the results stays with you.

@@ -54,6 +54,9 @@ export async function packagesHash(packages: Package[]): Promise<string> {
 }
 
 async function run(cmd: string, args: string[], cwd: string): Promise<string> {
+  // Rscript or a python interpreter the agent itself ran (detectInterpreters), with a fixed script;
+  // arguments as an array (no shell), 60 s timeout.
+  // swamp-quality-ignore deno-command
   const out = await new Deno.Command(cmd, {
     args,
     cwd,
