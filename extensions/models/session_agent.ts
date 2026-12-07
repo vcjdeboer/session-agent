@@ -44,6 +44,7 @@ import {
   type ToolOutputRecord,
 } from "./_lib/schemas.ts";
 
+/** Global arguments of a recorder behavior: the project folder and recording options. */
 export const GlobalArgsSchema = z.object({
   projectDir: z.string().describe(
     "Absolute path of the project folder (a git repo)",
@@ -61,19 +62,23 @@ export const GlobalArgsSchema = z.object({
     "Tool results longer than this keep only head and tail in the step; the full text goes to an output record; default 64000",
   ),
 });
+/** The validated global arguments of a recorder. */
 export type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
+/** Arguments of `report`: where to write the Markdown summary. */
 export const ReportArgsSchema = z.object({
   outFile: z.string().optional().describe(
     "Where to write the Markdown report; default <projectDir>/export/report.md",
   ),
 });
+/** Arguments of `exportTranscripts`: where to write the anonymised transcript copies. */
 export const ExportArgsSchema = z.object({
   outDir: z.string().optional().describe(
     "Where to write the anonymised copies; default <projectDir>/export/transcripts",
   ),
 });
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+/** Arguments of `setup`: the Claude CLI version and model the launchers use, the vault and the runner behavior. */
 export const SetupArgsSchema = z.object({
   claudeVersion: z.string().regex(/^\d+\.\d+\.\d+$/).describe(
     "Exact Claude Code CLI version the launchers use, e.g. 2.1.337 (`claude --version` shows yours); another version is refused, never substituted",
@@ -88,6 +93,7 @@ export const SetupArgsSchema = z.object({
     "The @swamp/agent-runner behavior headless ./ask uses; default agent",
   ),
 });
+/** Arguments of `record`: an optional session, and the agent-runner run result of an `./ask` turn. */
 export const RecordArgsSchema = z.object({
   sessionId: z.string().optional().describe(
     "Session to record; default the most recent transcript",
@@ -112,9 +118,13 @@ export const RecordArgsSchema = z.object({
   ),
 });
 
+/**
+ * The `@vcjdeboer/session-agent` behavior type: `record` (one step record per completed agent step),
+ * `setup` (prepare a project from the shipped template), `report` and `exportTranscripts`.
+ */
 export const model = {
   type: "@vcjdeboer/session-agent",
-  version: "2026.12.07.7",
+  version: "2026.12.07.8",
   globalArguments: GlobalArgsSchema,
   resources: {
     step: {
@@ -230,6 +240,7 @@ export interface RecordContext {
   repoDir?: string;
 }
 
+/** What every method returns: the data it wrote. */
 export type MethodResult = { dataHandles: DataHandle[] };
 
 const pad = (i: number) => String(i).padStart(4, "0");
@@ -379,8 +390,7 @@ async function anonymiserFor(
   const names: string[] = [];
   for (const key of ["user.name", "user.email"]) {
     try {
-      // git config --get with a fixed key; arguments as an array (no shell).
-      // swamp-quality-ignore deno-command
+      // swamp-quality-ignore deno-command: git config --get user.name/user.email (fixed keys, argument array, no shell) to mask the git identity in records
       const o = await new Deno.Command("git", {
         args: ["config", "--get", key],
         cwd: projectDir,
@@ -422,8 +432,7 @@ async function setup(
       "setup needs swamp's extensionFile() to find the shipped template files",
     );
   }
-  // git rev-parse with fixed arguments (no shell): projectDir must be a git repository root.
-  // swamp-quality-ignore deno-command
+  // swamp-quality-ignore deno-command: git rev-parse --show-toplevel (fixed arguments, no shell) checks that projectDir is a git repository root
   const top = await new Deno.Command("git", {
     args: ["rev-parse", "--show-toplevel"],
     cwd: projectDir,
