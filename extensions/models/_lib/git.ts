@@ -28,6 +28,14 @@ export type StepScope = {
    * here; the later step claims it by the same rule (touched, or changed while its command ran).
    */
   later?: { touched: Set<string>; windows: [number, number][] };
+  /**
+   * Other agents working at the same time (the main session, subagents): when their file tools last
+   * wrote each file (not yet recorded), and when their commands ran. A file whose latest change is
+   * another agent's explicit write is that agent's, never this step's by time window alone. A file
+   * that changed while both this step's and another agent's commands ran has no known owner: hashed,
+   * not committed (reason ambiguous), after the data, large and secret rules.
+   */
+  others?: { writes: Map<string, number>; windows: [number, number][] };
 };
 
 /** File-system clocks and transcript timestamps differ slightly; widen each command window. */
@@ -313,10 +321,20 @@ export async function commitStep(
       (status === "untracked" || status === "modified") &&
       !(key(path) in snap.paths) && mtime < snap.at && inWindow(ctime);
     const inStep = touched.has(path) || inWindow(mtime) || preserved;
-    if (!inStep) {
+    // Written explicitly by another agent (and not by this step): that agent's file.
+    const othersOwn = !touched.has(path) &&
+      (scope.others?.writes.get(path) ?? -Infinity) >= mtime - SLACK_MS;
+    if (!inStep || othersOwn) {
       if (!isIgnoredData) outside.push({ path, status: status! });
       continue;
     }
+    const inOthers = (ms: number) =>
+      !!scope.others?.windows.some(([a, b]) =>
+        ms >= a - SLACK_MS && ms <= b + SLACK_MS
+      );
+    // A preserved-mtime copy is in the step by its ctime: test that against the others too.
+    const othersWindow = !touched.has(path) &&
+      (inOthers(mtime) || (preserved && inOthers(ctime)));
     // Recorded late (a catch-up): the file changed again after this step ended, so what is on disk
     // is a later version. Its content at this step's boundary is unavailable; the later step pins it.
     const laterMayHaveWritten = !!scope.later &&
@@ -355,6 +373,9 @@ export async function commitStep(
       (await git(projectDir, ["check-ignore", "-q", "--", path])).ok
     ) {
       Object.assign(rec, { committed: false, reason: "ignored" });
+    }
+    if (rec.committed && othersWindow) {
+      Object.assign(rec, { committed: false, reason: "ambiguous" });
     }
     if (rec.committed && status !== undefined) toCommit.push(path);
     if (!rec.committed && status !== undefined) uncommittedStepFiles.push(path);

@@ -5,7 +5,7 @@ import { buildSteps } from "./step.ts";
 let n = 0;
 const ent = (raw: Record<string, unknown>): Entry => {
   const uuid = `u${n++}`;
-  const r: Record<string, unknown> = { uuid, parentUuid: null, timestamp: `2026-12-06T10:00:${String(n).padStart(2, "0")}Z`, ...raw };
+  const r: Record<string, unknown> = { uuid, parentUuid: null, timestamp: new Date(Date.UTC(2026, 11, 6, 10, 0, n)).toISOString(), ...raw };
   return toEntry(r); // the same mapping the real reader uses
 };
 const prompt = (text: string) => ent({ type: "user", message: { role: "user", content: text } });
@@ -270,4 +270,16 @@ Deno.test("system-reminder spans inside one text block or string are stripped, t
   const steps = await buildSteps(es, "/tmp/none", 0, "/p");
   // The reminder-only entry is no prompt; the reply after it is kept as a continuation instead of overwriting "C".
   assertEquals(steps.map((s) => [s.trigger, s.input, s.output]), [["prompt", "a", "A"], ["prompt", "second question", "B"], ["prompt", "third", "C"], ["continuation", "", "D"]]);
+});
+
+Deno.test("an interrupted step ends no earlier than its interrupted command (files it wrote stay in the step)", async () => {
+  const es = [
+    prompt("slow job"), ...asst("s1", [{ type: "tool_use", id: "ts", name: "Bash", input: { command: "python3 slow.py" } }], "tool_use"),
+    result("ts", "Interrupted"),
+    ent({ type: "user", message: { role: "user", content: "[Request interrupted by user for tool use]" } }),
+    prompt("continue"), ...asst("s2", [{ type: "text", text: "ok" }], "end_turn"),
+  ];
+  const [s] = await buildSteps(es, "/tmp/none", 0, "/p");
+  assertEquals(s.status, "interrupted");
+  assert(Date.parse(s.endedAt!) >= Date.parse(s.commands[0].endedAt!), `step end ${s.endedAt} before command end ${s.commands[0].endedAt}`);
 });

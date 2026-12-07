@@ -323,3 +323,48 @@ Deno.test("not a git repo throws", async () => {
   const d = await Deno.makeTempDir();
   await assertRejects(() => commitStep(d, "s", { touched: [], windows: now(), commands: ["rm gone.R"] }, 1), Error, "not a git repository");
 });
+
+// Concurrent agents (others): explicit writes carry their time; shell overlap is ambiguous, after the other rules.
+const openNow = (): [number, number][] => [[Date.now() - 1_000, Date.now() + 1_000]];
+
+Deno.test("another agent's explicit write owns a file only if it is the file's latest change", async () => {
+  const d = await repo();
+  await Deno.writeTextFile(`${d}/cfg.py`, "edited by this step's sed\n");
+  await Deno.writeTextFile(`${d}/theirs.py`, "written by the other agent just now\n");
+  const hourAgo = Date.now() - 3_600_000;
+  const r = await commitStep(d, "s", {
+    touched: [], windows: openNow(), commands: ["sed -i s/a/b/ cfg.py"],
+    others: { writes: new Map([["cfg.py", hourAgo], ["theirs.py", Date.now()]]), windows: [] },
+  }, 10_000_000);
+  assertEquals(await git(d, "show", "--name-only", "--format=", "HEAD"), "cfg.py", "an old write by another agent does not own the file");
+  assert(r.changedOutsideStep.some((o) => o.path === "theirs.py"), "a current write by another agent does");
+});
+
+Deno.test("an ambiguous file keeps the secret, data and large rules (reason and exclude line)", async () => {
+  const d = await repo();
+  await Deno.mkdir(`${d}/data`);
+  await Deno.writeTextFile(`${d}/.gitignore`, "");
+  await Deno.writeTextFile(`${d}/env.txt`, "ANTHROPIC_API_KEY=sk-ant-" + "api03-AbCdEf0123456789xyz\n");
+  await Deno.writeTextFile(`${d}/data/raw.csv`, "1\n");
+  await Deno.writeTextFile(`${d}/shared.csv`, "1\n");
+  const r = await commitStep(d, "s", {
+    touched: [], windows: openNow(), commands: ["python3 run.py"],
+    others: { writes: new Map(), windows: openNow() },
+  }, 10_000_000);
+  const reason = (p: string) => r.files.find((f) => f.path === p)?.reason;
+  assertEquals([reason("env.txt"), reason("data/raw.csv"), reason("shared.csv")], ["secret", "data-dir", "ambiguous"]);
+  assertEquals((await new Deno.Command("git", { args: ["check-ignore", "-q", "env.txt"], cwd: d }).output()).success, true, "secret still excluded");
+});
+
+Deno.test("a preserved-mtime copy made while another agent's command ran is ambiguous", async () => {
+  const d = await repo();
+  await Deno.writeTextFile(`${d}/copy.csv`, "1\n");
+  const old = new Date(Date.now() - 3_600_000);
+  await Deno.utime(`${d}/copy.csv`, old, old); // cp -p: old mtime, ctime now
+  const r = await commitStep(d, "s", {
+    touched: [], windows: openNow(), commands: ["cp -p src.csv copy.csv"],
+    baseline: { at: Date.now() - 1_000, paths: {} },
+    others: { writes: new Map(), windows: openNow() },
+  }, 10_000_000);
+  assertEquals(r.files.find((f) => f.path === "copy.csv")?.reason, "ambiguous");
+});

@@ -11,8 +11,10 @@
 import { z } from "npm:zod@4";
 import { readEntries, sessionDirFor } from "./_lib/transcript.ts";
 import {
+  activityOf,
   buildSteps,
   type Command,
+  MAX_COMMAND_MS,
   type StepDraft,
   type ToolCall,
 } from "./_lib/step.ts";
@@ -124,7 +126,14 @@ export const RecordArgsSchema = z.object({
  */
 export const model = {
   type: "@vcjdeboer/session-agent",
-  version: "2026.12.07.8",
+  version: "2026.12.07.9",
+  upgrades: [
+    {
+      toVersion: "2026.12.07.9",
+      description: "Version bump, no global-argument changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     step: {
@@ -748,6 +757,75 @@ async function recordUnlocked(
     }
     return capped.d;
   };
+  // Other agents' activity, for a commit: the files they wrote and have not had recorded (theirs
+  // explicitly), and when their commands ran (a still-running command keeps its window open).
+  // Other agents are the subagents and the main session transcripts, except those this commit holds.
+  // Activity per transcript slice, read once per record run.
+  const activityCache = new Map<string, ReturnType<typeof activityOf>>();
+  const activityFrom = async (path: string, fromByte: number) => {
+    const k = `${path}@${fromByte}`;
+    if (!activityCache.has(k)) {
+      activityCache.set(
+        k,
+        activityOf((await readEntries(path, fromByte)).entries, projectDir),
+      );
+    }
+    return activityCache.get(k)!;
+  };
+  let mainList: string[] | undefined;
+  // ownIds: tool-use ids of this commit's own commands; a fork's copy of them is not another agent.
+  const othersThan = async (
+    own: Set<string>,
+    since: number,
+    ownIds: Set<string>,
+  ) => {
+    const out = {
+      writes: new Map<string, number>(),
+      windows: [] as [number, number][],
+    };
+    if (!Number.isFinite(since)) return out;
+    const add = (a: ReturnType<typeof activityOf>, writes: boolean) => {
+      if (writes) {
+        for (const [p, t] of a.writes) {
+          out.writes.set(p, Math.max(out.writes.get(p) ?? -Infinity, t));
+        }
+      }
+      a.windows.forEach((w, n) => {
+        if (!ownIds.has(a.windowIds[n])) out.windows.push(w);
+      });
+    };
+    // A transcript idle since before this commit's first window, by more than the longest a command
+    // can run, cannot overlap it (a crashed or finished agent is not read).
+    const idle = async (path: string) =>
+      ((await Deno.stat(path)).mtime?.getTime() ?? Infinity) <
+        since - MAX_COMMAND_MS - 2_000;
+    for (const c of Object.values(prog.subagentCursors)) {
+      const path = `${tdir}/${c.transcript}`;
+      if (own.has(path)) continue;
+      try {
+        if (await idle(path)) continue;
+        add(await activityFrom(path, c.endByte), true); // not yet recorded: writes and windows
+        add({ ...(await activityFrom(path, 0)), writes: new Map() }, false); // all its windows
+      } catch {
+        continue; // transcript gone
+      }
+    }
+    // Main session transcripts: what is not recorded yet (from their cursors), a turn in progress included.
+    mainList ??= await listTranscripts(tdir, args.sessionId, ctx.logger);
+    for (const path of mainList) {
+      if (own.has(path)) continue;
+      const file = path.split("/").pop()!;
+      const start = prog.files[file] ??
+        Number(((await ctx.readResource(file)) ?? {}).nextByte ?? 0);
+      try {
+        if (await idle(path)) continue;
+        add(await activityFrom(path, start), true);
+      } catch {
+        continue; // transcript gone
+      }
+    }
+    return out;
+  };
   const commitTurn = async (
     label: string,
     touched: string[],
@@ -757,20 +835,27 @@ async function recordUnlocked(
       windows?: [number, number][];
       stepEnd?: number;
       later?: { touched: Set<string>; windows: [number, number][] };
+      /** Transcripts whose turns this commit holds: every other subagent is a possible concurrent owner. */
+      own?: string[];
     } = {},
   ) => {
+    const windows = commands.map((x) => commandWindow(x, endedAt)).filter((
+      w,
+    ): w is [number, number] => !!w);
     const c = await commitStep(projectDir, label, {
       touched,
-      windows: [
-        ...commands.map((x) => commandWindow(x, endedAt)).filter((
-          w,
-        ): w is [number, number] => !!w),
-        ...(more.windows ?? []),
-      ],
+      windows: [...windows, ...(more.windows ?? [])],
       commands: commands.map((x) => x.command),
       baseline: prog.baseline,
       stepEnd: more.stepEnd ?? (Date.parse(endedAt ?? "") || undefined),
       later: more.later,
+      others: await othersThan(
+        new Set(more.own ?? []),
+        Math.min(...[...windows, ...(more.windows ?? [])].map(([a]) => a)),
+        new Set(
+          commands.map((x) => x.toolUseId).filter((x): x is string => !!x),
+        ),
+      ),
       pathKey: anon.text,
     }, large);
     prog.baseline = c.baseline;
@@ -786,6 +871,8 @@ async function recordUnlocked(
     touched: string[];
     ends: number[];
     toolCalls: ToolCall[];
+    /** Transcripts of the finished subagents whose turns are in this commit. */
+    transcripts: string[];
   };
   const linked = (): Linked => ({
     names: [],
@@ -793,6 +880,7 @@ async function recordUnlocked(
     touched: [],
     ends: [],
     toolCalls: [],
+    transcripts: [],
   });
   const linkSubagents = async (
     sdir: string,
@@ -820,6 +908,7 @@ async function recordUnlocked(
           projectDir,
         )
         : [];
+      if (subSteps.length) acc.transcripts.push(ref.transcriptPath);
       if (!subSteps.length) {
         handles.push(
           await ctx.writeResource(
@@ -929,6 +1018,7 @@ async function recordUnlocked(
             stepEnd: Math.max(Date.parse(s.endedAt ?? "") || 0, ...sub.ends) ||
               undefined,
             later: laterIn(subSteps.slice(si + 1)), // the same catch-up rule as for main steps
+            own: [path, ...sub.transcripts],
           },
         );
         const capped = await storeOutputs(s, sn);
@@ -1022,6 +1112,7 @@ async function recordUnlocked(
           later: laterIn(drafts.slice(di + 1)),
           stepEnd: Math.max(Date.parse(d.endedAt ?? "") || 0, ...subEnds) ||
             undefined,
+          own: [path, ...sub.transcripts],
         },
       );
       // Background commands this step started run on after it: remember when, for their notification step.

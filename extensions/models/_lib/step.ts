@@ -196,7 +196,11 @@ async function draftFrom(
     model,
     claudeCodeVersion: es.find((e) => e.version)?.version,
     startedAt: es[0]?.timestamp,
-    endedAt: last?.timestamp ?? es.at(-1)?.timestamp,
+    // An interrupted step's last assistant entry is the tool call itself; its result comes later.
+    endedAt: latest([
+      last?.timestamp ?? es.at(-1)?.timestamp,
+      ...toolCalls.map((t) => t.endedAt),
+    ]),
     endByte: es.at(-1)?.endByte,
     startUuid: es[0]?.uuid || undefined,
   };
@@ -387,4 +391,74 @@ export async function buildSteps(
     if (d) out.push({ ...d, trigger: g.trigger });
   }
   return out;
+}
+
+/** The latest of some ISO timestamps (undefined when none parse). */
+function latest(ts: (string | undefined)[]): string | undefined {
+  let best: string | undefined;
+  for (const t of ts) {
+    if (
+      t && !Number.isNaN(Date.parse(t)) &&
+      (!best || Date.parse(t) > Date.parse(best))
+    ) best = t;
+  }
+  return best;
+}
+
+/**
+ * The longest a foreground Bash call can run in Claude Code (its maximum timeout, 10 minutes). A
+ * command with no result is treated as ended by then: a crashed or abandoned session never keeps a
+ * window open for ever. (Background commands return at once; their output is claimed by notification.)
+ */
+export const MAX_COMMAND_MS = 600_000;
+
+/**
+ * What an agent's transcript entries show it doing, finished or not: when its file tools last wrote
+ * each file (explicit ownership, by time), and when its shell commands ran (a command with no result
+ * yet is still running, up to MAX_COMMAND_MS). Used to keep a concurrent agent's files out of
+ * another agent's commit.
+ */
+export function activityOf(
+  es: Entry[],
+  projectDir: string,
+): {
+  writes: Map<string, number>;
+  windows: [number, number][];
+  /** The tool-use id of each window, in the same order (a fork copies them unchanged). */
+  windowIds: string[];
+} {
+  const ends = new Map<string, number>();
+  for (const e of es) {
+    for (const b of blocks(e)) {
+      if (b.type === "tool_result") {
+        ends.set(String(b.tool_use_id), Date.parse(e.timestamp ?? ""));
+      }
+    }
+  }
+  const writes = new Map<string, number>();
+  const windows: [number, number][] = [];
+  const windowIds: string[] = [];
+  for (const e of es) {
+    if (e.type !== "assistant") continue;
+    for (const b of blocks(e)) {
+      if (b.type !== "tool_use") continue;
+      const a = Date.parse(e.timestamp ?? "");
+      if (!Number.isFinite(a)) continue;
+      const end = ends.get(String(b.id));
+      const done = end !== undefined && Number.isFinite(end)
+        ? Math.max(a, end)
+        : undefined;
+      const input = (b.input ?? {}) as Record<string, unknown>;
+      if (FILE_TOOLS.has(String(b.name))) {
+        const p = String(input.file_path ?? input.notebook_path ?? "");
+        if (!p) continue;
+        const k = relPath(p, projectDir);
+        writes.set(k, Math.max(writes.get(k) ?? -Infinity, done ?? a));
+      } else if (b.name === "Bash") {
+        windows.push([a, Math.min(done ?? Infinity, a + MAX_COMMAND_MS)]);
+        windowIds.push(String(b.id));
+      }
+    }
+  }
+  return { writes, windows, windowIds };
 }

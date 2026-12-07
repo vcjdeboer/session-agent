@@ -66,9 +66,10 @@ export const FileRecordSchema = z.object({
     "outside",
     "changed-later",
     "secret",
+    "ambiguous",
   ]).optional()
     .describe(
-      "Why it is not committed (or deleted). changed-later: changed again after the step ended; its content at this step is unavailable (sha256 empty)",
+      "Why it is not committed (or deleted). changed-later: changed again after the step ended; its content at this step is unavailable (sha256 empty). ambiguous: it changed while commands of this agent and of another agent working at the same time ran, so its owner is unknown; hashed, committed by neither",
     ),
 }).describe("A file the step created, changed or deleted");
 

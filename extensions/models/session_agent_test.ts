@@ -890,3 +890,239 @@ Deno.test("the project's git user name is masked (Claude's git-status context na
   await methods.exportTranscripts.execute({ outDir: `${dir}/pub` }, f.ctx);
   assert(!(await Deno.readTextFile(`${dir}/pub/s-a6.jsonl`)).includes("zelda-q"));
 });
+
+// Two background subagents launched by one step, both still running at the first record (pilot 2).
+async function twoRunningSubagents(dir: string, tdir: string, sid: string) {
+  await Deno.writeTextFile(`${tdir}/${sid}.jsonl`,
+    user(sid, "launch A and B") +
+      asst(sid, "p1", [{ type: "tool_use", id: "tA", name: "Agent", input: { description: "A", prompt: "python check" } }, { type: "tool_use", id: "tB", name: "Agent", input: { description: "B", prompt: "R check" } }], "tool_use") +
+      result(sid, "tA", "launched") + result(sid, "tB", "launched") + asst(sid, "p2", [{ type: "text", text: "launched both" }], "end_turn"));
+  const sd = `${tdir}/${sid}/subagents`;
+  await Deno.mkdir(sd, { recursive: true });
+  for (const [ag, tu] of [["agA", "tA"], ["agB", "tB"]]) {
+    await Deno.writeTextFile(`${sd}/agent-${ag}.meta.json`, JSON.stringify({ toolUseId: tu, finished: false }));
+    await Deno.writeTextFile(`${sd}/agent-${ag}.jsonl`, user(sid, "start"));
+  }
+  return sd;
+}
+/** A subagent turn: an explicit Write, then one shell command; running = the command has no result yet. */
+async function subTurn(sd: string, sid: string, ag: string, file: string, cmd: string, running: boolean, at?: Date) {
+  const id = `${ag}-`;
+  let t = user(sid, "start") +
+    asst(sid, `${id}1`, [{ type: "tool_use", id: `${id}w`, name: "Write", input: { file_path: file, content: "x\n" } }], "tool_use") + result(sid, `${id}w`, "written") +
+    asst(sid, `${id}2`, [{ type: "tool_use", id: `${id}c`, name: "Bash", input: { command: cmd } }], "tool_use");
+  if (!running) t += result(sid, `${id}c`, "ok") + asst(sid, `${id}3`, [{ type: "text", text: `${ag} done` }], "end_turn");
+  await Deno.writeTextFile(`${sd}/agent-${ag}.jsonl`, at ? stamp(t, at) : t);
+  const meta = JSON.parse(await Deno.readTextFile(`${sd}/agent-${ag}.meta.json`));
+  await Deno.writeTextFile(`${sd}/agent-${ag}.meta.json`, JSON.stringify({ ...meta, finished: !running }));
+}
+const commitFiles = async (dir: string, sha: unknown) =>
+  sha ? new TextDecoder().decode((await new Deno.Command("git", { args: ["show", "--name-only", "--format=", String(sha)], cwd: dir }).output()).stdout).trim().split("\n").filter(Boolean) : [];
+type F = { path: string; committed: boolean; reason?: string };
+
+for (const order of ["A first", "B first"] as const) {
+  Deno.test(`a file a sibling subagent wrote explicitly is never claimed by an overlapping command window (${order})`, async () => {
+    const { dir, tdir } = await project();
+    const sid = `s-sib-${order[0]}`;
+    const sd = await twoRunningSubagents(dir, tdir, sid);
+    const f = fakeContext(dir);
+    await rec({}, f.ctx); // both running: placeholders
+    await Deno.writeTextFile(`${dir}/check_python.py`, "x\n");
+    await Deno.writeTextFile(`${dir}/check.R`, "x\n"); // B's explicit write, inside A's command window
+    const [first, second] = order === "A first" ? ["agA", "agB"] : ["agB", "agA"];
+    const spec = (ag: string) => ag === "agA" ? [`${dir}/check_python.py`, "python3 check_python.py"] : [`${dir}/check.R`, "Rscript check.R"];
+    await subTurn(sd, sid, first, spec(first)[0], spec(first)[1], false);
+    await subTurn(sd, sid, second, spec(second)[0], spec(second)[1], true); // still running
+    await rec({}, f.ctx);
+    await subTurn(sd, sid, second, spec(second)[0], spec(second)[1], false);
+    await rec({}, f.ctx);
+    const a = f.store.get("step-0000-agA")!, b = f.store.get("step-0000-agB")!;
+    assertEquals(await commitFiles(dir, a.commit), ["check_python.py"], "A's commit holds only A's file");
+    assertEquals(await commitFiles(dir, b.commit), ["check.R"], "B's commit holds B's file");
+    assert(!(a.files as F[]).some((x) => x.path === "check.R" && x.committed), "A does not claim check.R");
+  });
+
+  Deno.test(`shell output inside two siblings' command windows stays unattributed (${order})`, async () => {
+    const { dir, tdir } = await project();
+    const sid = `s-amb-${order[0]}`;
+    const sd = await twoRunningSubagents(dir, tdir, sid);
+    const f = fakeContext(dir);
+    await rec({}, f.ctx);
+    await Deno.writeTextFile(`${dir}/a.py`, "x\n");
+    await Deno.writeTextFile(`${dir}/b.R`, "x\n");
+    await Deno.writeTextFile(`${dir}/shared.csv`, "1\n"); // written by a shell command; both commands were running
+    const [first, second] = order === "A first" ? ["agA", "agB"] : ["agB", "agA"];
+    const spec = (ag: string) => ag === "agA" ? [`${dir}/a.py`, "python3 a.py"] : [`${dir}/b.R`, "Rscript b.R"];
+    await subTurn(sd, sid, first, spec(first)[0], spec(first)[1], false);
+    await subTurn(sd, sid, second, spec(second)[0], spec(second)[1], true);
+    await rec({}, f.ctx);
+    await subTurn(sd, sid, second, spec(second)[0], spec(second)[1], false);
+    await rec({}, f.ctx);
+    for (const ag of ["agA", "agB"]) {
+      const r = f.store.get(`step-0000-${ag}`)!;
+      const shared = (r.files as F[]).find((x) => x.path === "shared.csv");
+      assertEquals([shared?.committed, shared?.reason], [false, "ambiguous"], `${ag}: shared.csv uncertain`);
+      assert(!(await commitFiles(dir, r.commit)).includes("shared.csv"), `${ag}'s commit does not hold shared.csv`);
+    }
+  });
+}
+
+Deno.test("shell output inside only one subagent's command window is still committed with that subagent", async () => {
+  const { dir, tdir } = await project();
+  const sd = await twoRunningSubagents(dir, tdir, "s-one");
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const twoMinAgo = new Date(Date.now() - 120_000); // B ran two minutes ago
+  await Deno.writeTextFile(`${dir}/b.R`, "x\n");
+  await Deno.utime(`${dir}/b.R`, twoMinAgo, twoMinAgo);
+  await subTurn(sd, "s-one", "agB", `${dir}/b.R`, "Rscript b.R", false, twoMinAgo);
+  await Deno.writeTextFile(`${dir}/a.py`, "x\n");
+  await Deno.writeTextFile(`${dir}/out_a.csv`, "1\n"); // written by A's command
+  await subTurn(sd, "s-one", "agA", `${dir}/a.py`, "python3 a.py", false);
+  await rec({}, f.ctx);
+  assertEquals((await commitFiles(dir, f.store.get("step-0000-agA")!.commit)).sort(), ["a.py", "out_a.csv"]);
+});
+
+Deno.test("a sibling's long-running command keeps its window open though its transcript is unchanged", async () => {
+  const { dir, tdir } = await project();
+  const sd = await twoRunningSubagents(dir, tdir, "s-open");
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const minuteAgo = new Date(Date.now() - 60_000);
+  await Deno.writeTextFile(`${dir}/b.R`, "x\n");
+  await Deno.utime(`${dir}/b.R`, minuteAgo, minuteAgo);
+  await subTurn(sd, "s-open", "agB", `${dir}/b.R`, "Rscript slow.R", true, minuteAgo); // B started a minute ago, still running
+  await Deno.utime(`${sd}/agent-agB.jsonl`, minuteAgo, minuteAgo); // and wrote nothing since
+  await Deno.writeTextFile(`${dir}/a.py`, "x\n");
+  await Deno.writeTextFile(`${dir}/shared.csv`, "1\n"); // during B's open window and A's command
+  await subTurn(sd, "s-open", "agA", `${dir}/a.py`, "python3 a.py", false);
+  await rec({}, f.ctx);
+  const a = f.store.get("step-0000-agA")!;
+  const shared = (a.files as F[]).find((x) => x.path === "shared.csv");
+  assertEquals([shared?.committed, shared?.reason], [false, "ambiguous"]);
+  assertEquals(await commitFiles(dir, a.commit), ["a.py"]);
+});
+
+/** The main session, after launching agA (still running), starts a new turn: an explicit Write, then a shell command. */
+async function mainTurnRunning(tdir: string, sid: string, file: string) {
+  await Deno.writeTextFile(`${tdir}/${sid}.jsonl`,
+    user(sid, "meanwhile, main work") +
+      asst(sid, "mm1", [{ type: "tool_use", id: "mw", name: "Write", input: { file_path: file, content: "m\n" } }], "tool_use") + result(sid, "mw", "written") +
+      asst(sid, "mm2", [{ type: "tool_use", id: "mc", name: "Bash", input: { command: "python3 main.py" } }], "tool_use"),
+    { append: true });
+}
+/** ... and its command and turn finish (the transcript only grows). */
+const mainTurnFinishes = (tdir: string, sid: string) =>
+  Deno.writeTextFile(`${tdir}/${sid}.jsonl`, result(sid, "mc", "ok") + asst(sid, "mm3", [{ type: "text", text: "main done" }], "end_turn"), { append: true });
+
+Deno.test("a subagent never claims a file the main session wrote explicitly; the main step commits it", async () => {
+  const { dir, tdir } = await project();
+  const sd = await twoRunningSubagents(dir, tdir, "s-main");
+  const f = fakeContext(dir);
+  await rec({}, f.ctx); // step-0000 (launch), agA and agB running
+  await Deno.writeTextFile(`${dir}/main.txt`, "m\n"); // the main session's explicit write
+  await mainTurnRunning(tdir, "s-main", `${dir}/main.txt`);
+  await Deno.writeTextFile(`${dir}/a.py`, "x\n");
+  await subTurn(sd, "s-main", "agA", `${dir}/a.py`, "python3 a.py", false); // A's command window covers main.txt
+  await rec({}, f.ctx);
+  const a = f.store.get("step-0000-agA")!;
+  assertEquals(await commitFiles(dir, a.commit), ["a.py"], "A does not take main.txt");
+  await mainTurnFinishes(tdir, "s-main");
+  await rec({}, f.ctx);
+  assert((await commitFiles(dir, f.store.get("step-0001")!.commit)).includes("main.txt"), "the main step commits main.txt");
+});
+
+Deno.test("shell output while a main-session command and a subagent command both ran stays unattributed", async () => {
+  const { dir, tdir } = await project();
+  const sd = await twoRunningSubagents(dir, tdir, "s-mamb");
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  await Deno.writeTextFile(`${dir}/main.txt`, "m\n");
+  await mainTurnRunning(tdir, "s-mamb", `${dir}/main.txt`); // main's command now running
+  await Deno.writeTextFile(`${dir}/a.py`, "x\n");
+  await Deno.writeTextFile(`${dir}/shared.csv`, "1\n");
+  await subTurn(sd, "s-mamb", "agA", `${dir}/a.py`, "python3 a.py", false);
+  await rec({}, f.ctx);
+  await mainTurnFinishes(tdir, "s-mamb");
+  await rec({}, f.ctx);
+  for (const name of ["step-0000-agA", "step-0001"]) {
+    const r = f.store.get(name)!;
+    const shared = (r.files as F[]).find((x) => x.path === "shared.csv");
+    assertEquals([shared?.committed, shared?.reason], [false, "ambiguous"], name);
+    assert(!(await commitFiles(dir, r.commit)).includes("shared.csv"), `${name} does not commit shared.csv`);
+  }
+});
+
+for (const idle of [true, false]) {
+  Deno.test(`a dead session's unanswered command does not block later commits (transcript ${idle ? "idle" : "recently copied"})`, async () => {
+    const { dir, tdir } = await project();
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await Deno.writeTextFile(`${tdir}/s-dead.jsonl`, stamp(user("s-dead", "long job") +
+      asst("s-dead", "d1", [{ type: "tool_use", id: "dB", name: "Bash", input: { command: "python3 forever.py" } }], "tool_use"), hourAgo));
+    if (idle) await Deno.utime(`${tdir}/s-dead.jsonl`, hourAgo, hourAgo);
+    await Deno.writeTextFile(`${dir}/out.csv`, "1\n");
+    await Deno.writeTextFile(`${tdir}/s-live.jsonl`, user("s-live", "generate") +
+      asst("s-live", "l1", [{ type: "tool_use", id: "lB", name: "Bash", input: { command: "python3 gen.py" } }], "tool_use") +
+      result("s-live", "lB", "ok") + asst("s-live", "l2", [{ type: "text", text: "done" }], "end_turn"));
+    const f = fakeContext(dir);
+    await rec({}, f.ctx);
+    const live = [...f.store.values()].find((r) => r.input === "generate")!;
+    assertEquals(await commitFiles(dir, live.commit), ["out.csv"]);
+  });
+}
+
+Deno.test("an abandoned or copied old Write in another transcript does not own a file this step changed", async () => {
+  const { dir, tdir } = await project();
+  await Deno.writeTextFile(`${dir}/cfg.py`, "a\n");
+  await new Deno.Command("git", { args: ["add", "cfg.py"], cwd: dir }).output();
+  await new Deno.Command("git", { args: ["commit", "-qm", "base"], cwd: dir }).output();
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  await Deno.writeTextFile(`${tdir}/s-old.jsonl`, stamp(user("s-old", "configure") + // fork-like: a new file holding old history
+    asst("s-old", "o1", [{ type: "tool_use", id: "oW", name: "Write", input: { file_path: `${dir}/cfg.py`, content: "a\n" } }], "tool_use") + result("s-old", "oW", "ok") +
+    asst("s-old", "o2", [{ type: "tool_use", id: "oB", name: "Bash", input: { command: "sleep 1" } }], "tool_use"), hourAgo));
+  await Deno.writeTextFile(`${dir}/cfg.py`, "b\n"); // this step's sed -i
+  await Deno.writeTextFile(`${tdir}/s-now.jsonl`, user("s-now", "reformat") +
+    asst("s-now", "n1", [{ type: "tool_use", id: "nB", name: "Bash", input: { command: "sed -i s/a/b/ cfg.py" } }], "tool_use") +
+    result("s-now", "nB", "ok") + asst("s-now", "n2", [{ type: "text", text: "done" }], "end_turn"));
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const step = [...f.store.values()].find((r) => r.input === "reformat")!;
+  assertEquals(await commitFiles(dir, step.commit), ["cfg.py"]);
+});
+
+Deno.test("a notification step's background window does not claim a file another session is writing", async () => {
+  const { dir, tdir } = await project();
+  const t0 = new Date(Date.now() - 30_000);
+  await Deno.writeTextFile(`${tdir}/s-bg2.jsonl`, stamp(user("s-bg2", "fit in the background") +
+    asst("s-bg2", "g1", [{ type: "tool_use", id: "tBg2", name: "Bash", input: { command: "Rscript fit.R > results.csv", run_in_background: true } }], "tool_use") +
+    result("s-bg2", "tBg2", "Command running in background with ID: bg2") + asst("s-bg2", "g2", [{ type: "text", text: "started" }], "end_turn"), t0));
+  const f = fakeContext(dir);
+  await rec({}, f.ctx); // step-0000 starts the job
+  await Deno.writeTextFile(`${dir}/results.csv`, "slope\n2.5\n");
+  await Deno.writeTextFile(`${dir}/check.R`, "x\n"); // another session's explicit Write, while the job ran
+  await Deno.writeTextFile(`${tdir}/s-other.jsonl`, user("s-other", "write check") +
+    asst("s-other", "w1", [{ type: "tool_use", id: "oW2", name: "Write", input: { file_path: `${dir}/check.R`, content: "x\n" } }], "tool_use") + result("s-other", "oW2", "ok") +
+    asst("s-other", "w2", [{ type: "tool_use", id: "oB2", name: "Bash", input: { command: "Rscript check.R" } }], "tool_use")); // still running
+  await Deno.writeTextFile(`${tdir}/s-bg2.jsonl`, L({ uuid: "n-bg2", parentUuid: null, type: "user", sessionId: "s-bg2", timestamp: new Date().toISOString(), origin: { kind: "task-notification" },
+    message: { role: "user", content: "<task-notification>\n<task-id>bg2</task-id>\n<tool-use-id>tBg2</tool-use-id>\n<status>completed</status>\n</task-notification>" } }) +
+    asst("s-bg2", "g3", [{ type: "text", text: "fit done" }], "end_turn"), { append: true });
+  await rec({}, f.ctx);
+  const s1 = [...f.store.values()].find((r) => r.trigger === "notification")!;
+  const files = await commitFiles(dir, s1.commit);
+  assert(!files.includes("check.R"), `notification step took check.R: ${files}`);
+});
+
+Deno.test("a fork's copy of a step not yet recorded does not make that step's own command look concurrent", async () => {
+  const { dir, tdir } = await project();
+  await Deno.writeTextFile(`${dir}/out.csv`, "1\n"); // written by gen.py
+  const parent = user("par-2", "generate") +
+    asst("par-2", "g1", [{ type: "tool_use", id: "gB", name: "Bash", input: { command: "python3 gen.py" } }], "tool_use") +
+    result("par-2", "gB", "ok") + asst("par-2", "g2", [{ type: "text", text: "done" }], "end_turn");
+  await Deno.writeTextFile(`${tdir}/par-2.jsonl`, parent); // not recorded yet (the hook skipped)
+  await Deno.writeTextFile(`${tdir}/fork-2.jsonl`, parent.replaceAll('"sessionId":"par-2"', '"sessionId":"fork-2"') +
+    user("fork-2", "forked question") + asst("fork-2", "f2", [{ type: "text", text: "forked answer" }], "end_turn"));
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const step = [...f.store.values()].find((r) => r.input === "generate")!;
+  assertEquals(await commitFiles(dir, step.commit), ["out.csv"]);
+});

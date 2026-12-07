@@ -41,17 +41,23 @@ Prerequisites: `git`, `python3`, [swamp](https://github.com/swamp-club/swamp), a
 cd ~/my-project                                      # an existing or new project folder
 git init -b main                                     # if it is not a git repository yet
 swamp repo init
-swamp extension pull @vcjdeboer/session-agent        # also installs its dependency @swamp/agent-runner
+swamp extension pull @vcjdeboer/session-agent --channel beta   # beta only for now; also installs @swamp/agent-runner
 swamp behavior create @vcjdeboer/session-agent recorder --global-arg projectDir="$PWD"
+claude --version                                     # e.g. "2.1.337 (Claude Code)": use that number below
 swamp behavior run recorder setup --input claudeVersion=2.1.337 --input model=claude-sonnet-5-5
-git add -A && git commit -m "Set up session-agent"   # so recorded steps start from a clean tree
 
-# the API key, once, into an encrypted swamp vault (secrets live in .swamp/, which git ignores)
+# the API key, once, into an encrypted swamp vault (the secret lives in .swamp/, which git ignores)
 swamp vault create local_encryption project-vault
 swamp vault put project-vault anthropic-api-key      # prompts for the key (hidden input); nothing lands in shell history or git
 
+git add -A && git commit -m "Set up session-agent"   # so recorded steps start from a clean tree
+
 ./agent-claude                                       # a recorded interactive conversation
 ```
+
+- **Channel.** The extension is published on the `beta` channel only; a pull without `--channel beta` stops with "has no stable version".
+- **Version.** `claudeVersion` must be exactly the version your `claude --version` prints (`2.1.337` above is only an example). The launcher refuses any other version (see below). `model` is any model id Claude Code accepts.
+- **Commit order.** `swamp vault create` writes the vault's configuration to `vaults/` (its name and type, no secret). Commit it with the setup, as above; otherwise it shows up as an outside change in every step. The key itself is stored under `.swamp/` and is never committed.
 
 `setup` is a method of the recorder, so the extension must be pulled and the recorder created first. Its inputs:
 
@@ -121,6 +127,10 @@ Long sessions:
 - A subagent that ends by handing its report back (`SubagentHandback`) is finished, and that report is its `output`.
 - **Forked sessions** (`--fork-session`) start with a copy of the parent's history. Those copied steps are not recorded again.
 - **Compaction** (`/compact` or automatic) adds no steps of its own.
+- **Interrupting (Ctrl+C / Esc).** An interrupted turn does not reach an idle point, so the Stop hook does not run then. The turn is recorded at the next idle point (after your next prompt), as its own step with `status: interrupted`. Files its interrupted command wrote up to the interruption belong to that step.
+- **`/btw` side questions** are not written to the session transcript, so they are not recorded.
+- **`/model`** changes the model for the following turns; each step's `model` shows the model that answered. Claude Code may also save the choice in the project profile's `settings.json`, which then appears as an outside change.
+- **Errors are per tool call.** `isError` on a command is Claude Code's flag for the whole Bash call: a command that fails inside a chain whose last command succeeds (`python3 fails.py; echo done`) has `isError: false`, and the failure is only in its `result`.
 
 ## Clean profile
 
@@ -160,6 +170,8 @@ At the end of each step the recorder commits **only the step's own changes**, as
 - deletions a step command names, directly or through a parent folder (`rm old.R`, `rm -rf results/`);
 - output of a background command (`run_in_background`), by the step its completion notification starts.
 
+Agents working at the same time (the main session and its subagents) are separated: a file whose latest change is another agent's own file-tool write is that agent's, never claimed by an overlapping command window. A file that changed while commands of two concurrent agents ran (a command still running counts, for at most 10 minutes: Claude Code's longest foreground Bash call) has no known owner: it is hashed and recorded with `reason: ambiguous`, and neither commits it (it then appears as an outside change until you commit it). The data, large-file and secret rules come first.
+
 Everything else that changed (your own edits, swamp definition files) is listed in the step's `changedOutsideStep` and left uncommitted. Changes you staged yourself stay staged. Step commits run without git hooks and without commit signing, so a failing hook (or one the agent wrote into `.git/hooks`) neither blocks recording nor runs; a commit that still fails is reported in `commitError`. A file that holds a key or token is never committed. Use a swamp vault for API keys.
 
 Known limits of this rule:
@@ -167,6 +179,8 @@ Known limits of this rule:
 - A file you edit at the very moment the agent runs a command can fall inside the window and be committed.
 - Some tools keep the original modification time: `cp -p`, `tar x`, `unzip`, `rsync -a`. The recorder keeps a baseline: what was uncommitted at the previous record. A file that is new since then but older than it must come from such a copy. It goes to the step whose commands were running when the copy was made (its inode change time, which a copy cannot keep). On the very first record there is no baseline yet, and such files are reported in `changedOutsideStep`. A file you create with an old date yourself between two records looks the same and is committed with the step.
 - Deletions done inside R/Python (`unlink()`, `os.remove()`) are not attributed to the step.
+- Deletions are not checked against concurrent agents: a step whose command names a path commits its deletion, also when another agent removed it.
+- A foreground command that runs longer than 10 minutes (a raised `BASH_MAX_TIMEOUT_MS`) is treated as ended after 10 minutes in the concurrency check.
 
 ## Subprocesses
 
