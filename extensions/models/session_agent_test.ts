@@ -483,6 +483,71 @@ Deno.test("report writes a readable Markdown summary per session", async () => {
   assert(md.includes("a.R"), "committed file");
   assert(md.includes("$0.0123"), "cost");
   assert(md.includes("step-0000-ag1"), "subagent");
+  assert(!md.includes("### Web calls"), "no web section without web calls");
+});
+
+Deno.test("report lists web calls of steps and subagents, with links; the stored step keeps web", async () => {
+  const { dir, tdir } = await project();
+  const sid = "s-web";
+  const tr = (id: string, text: string, tur: unknown) =>
+    L({ uuid: crypto.randomUUID(), parentUuid: null, type: "user", sessionId: sid, timestamp: new Date().toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: text }] }, toolUseResult: tur });
+  await Deno.writeTextFile(`${tdir}/${sid}.jsonl`,
+    user(sid, "find the paper") +
+      asst(sid, "w1", [
+        { type: "tool_use", id: "ws", name: "WebSearch", input: { query: "gerencser 2009" } },
+        { type: "tool_use", id: "ta", name: "Agent", input: { description: "fetch", prompt: "fetch it", subagent_type: "web-fetch" } },
+      ], "tool_use") +
+      tr("ws", "Web search results ...", {
+        query: "gerencser 2009", durationSeconds: 3.5, searchCount: 1,
+        results: [{ tool_use_id: "srvtoolu_9", content: [{ title: "PMC", url: "https://pmc.example/1" }] }, "summary"],
+      }) +
+      result(sid, "ta", "fetched") +
+      asst(sid, "w2", [{ type: "text", text: "found" }], "end_turn"));
+  const sd = `${tdir}/${sid}/subagents`;
+  await Deno.mkdir(sd, { recursive: true });
+  await Deno.writeTextFile(`${sd}/agent-agw.meta.json`, JSON.stringify({ toolUseId: "ta", finished: true }));
+  // this subagent transcript carries no toolUseResult (some do not, e.g. a headless web-fetch subagent): no HTTP details
+  await Deno.writeTextFile(`${sd}/agent-agw.jsonl`,
+    user(sid, "fetch it") + asst(sid, "x1", [{ type: "tool_use", id: "wf", name: "WebFetch", input: { url: "https://doi.org/10.1/x", prompt: "journal?" } }], "tool_use") +
+      result(sid, "wf", "403 from publisher") + asst(sid, "x2", [{ type: "text", text: "fetched" }], "end_turn"));
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const ws = (f.store.get("step-0000")!.toolCalls as { id: string; web?: { kind: string; searches: unknown[] } }[]).find((t) => t.id === "ws")!;
+  assertEquals([ws.web?.kind, ws.web?.searches.length], ["web_search", 1]);
+  await methods.report.execute({}, f.ctx);
+  const md = await Deno.readTextFile(`${dir}/export/report.md`);
+  assert(md.includes("Web: 1 search, 1 fetch."), md);
+  assert(md.includes("### Web calls"), md);
+  assert(md.includes("| step-0000 | WebSearch | gerencser 2009 | 1 link in 1 search · 3.5 s |"), md);
+  assert(md.includes("| step-0000-agw | WebFetch | https://doi.org/10.1/x | no HTTP details recorded |"), md);
+  assert(md.includes("1. [PMC](<https://pmc.example/1>)"), md);
+});
+
+Deno.test("a subagent's web call keeps its structured result when its transcript has one", async () => {
+  const { dir, tdir } = await project();
+  const sid = "s-websub";
+  await Deno.writeTextFile(`${tdir}/${sid}.jsonl`,
+    user(sid, "go") +
+      asst(sid, "w1", [{ type: "tool_use", id: "ta", name: "Agent", input: { description: "fetch", prompt: "fetch it" } }], "tool_use") +
+      result(sid, "ta", "fetched") + asst(sid, "w2", [{ type: "text", text: "ok" }], "end_turn"));
+  const sd = `${tdir}/${sid}/subagents`;
+  await Deno.mkdir(sd, { recursive: true });
+  await Deno.writeTextFile(`${sd}/agent-ags.meta.json`, JSON.stringify({ toolUseId: "ta", finished: true }));
+  await Deno.writeTextFile(`${sd}/agent-ags.jsonl`,
+    user(sid, "fetch it") +
+      asst(sid, "x1", [{ type: "tool_use", id: "wf", name: "WebFetch", input: { url: "https://e.org/p", prompt: "p" } }], "tool_use") +
+      L({ uuid: crypto.randomUUID(), parentUuid: null, type: "user", sessionId: sid, timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "wf", content: "Forbidden" }] },
+        toolUseResult: { bytes: 0, code: 403, codeText: "Forbidden", result: "", durationMs: 120, url: "https://e.org/p" } }) +
+      asst(sid, "x2", [{ type: "text", text: "done" }], "end_turn"));
+  const f = fakeContext(dir);
+  await rec({}, f.ctx);
+  const sub = f.store.get("step-0000-ags") as { toolCalls: { id: string; web?: { httpStatus?: number } }[] } | undefined;
+  assertEquals(sub?.toolCalls.find((t) => t.id === "wf")?.web?.httpStatus, 403);
+  await methods.report.execute({}, f.ctx);
+  const md = await Deno.readTextFile(`${dir}/export/report.md`);
+  assert(md.includes("| step-0000-ags | WebFetch | https://e.org/p | HTTP 403 Forbidden · 0 B · 0.1 s |"), md);
 });
 
 Deno.test("a forked session's copied history is not recorded twice (real fork: same uuids, new sessionId)", async () => {

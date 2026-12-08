@@ -1,7 +1,7 @@
 /** The shipped project template: launchers (ask, agent-claude), profile settings, ignore rules; and the README's setup. */
 import { assert, assertEquals } from "jsr:@std/assert@1";
 
-const ALLOWED = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"];
+const ALLOWED = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "WebSearch", "WebFetch"];
 const T = (f: string) => new URL(`../../template/${f}`, import.meta.url);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 const CONF = "SA_RECORDER=rec1\nSA_VAULT=my-vault\nSA_RUNNER=agent\nSA_CLAUDE_VERSION=2.1.337\nSA_MODEL=claude-test-model\n";

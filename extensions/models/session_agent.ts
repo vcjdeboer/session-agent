@@ -38,6 +38,7 @@ import {
 } from "./_lib/claude_layout.ts";
 import { type Anonymiser, anonymiser } from "./_lib/anonymise.ts";
 import { setupProject } from "./_lib/setup.ts";
+import { webCounts, type WebRow, webSection } from "./_lib/report_web.ts";
 import {
   RESOURCE_SCHEMAS,
   type StepRecord,
@@ -126,7 +127,7 @@ export const RecordArgsSchema = z.object({
  */
 export const model = {
   type: "@vcjdeboer/session-agent",
-  version: "2026.12.07.11",
+  version: "2026.12.08.1",
   upgrades: [
     {
       toVersion: "2026.12.07.9",
@@ -141,6 +142,12 @@ export const model = {
     {
       toVersion: "2026.12.07.11",
       description: "Version bump, no global-argument changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.08.1",
+      description:
+        "Web capture (toolCalls[].web) and report web section; no global-argument changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -549,6 +556,30 @@ async function report(
   const cost = sum((s) =>
     Number((s.run as { costUsd?: number } | undefined)?.costUsd ?? 0)
   );
+  // Web calls per session: the steps' own and those of their subagent turns (nested ones too).
+  const webRows = new Map<string, WebRow[]>();
+  for (const [sid, steps] of sessions) {
+    const rows: WebRow[] = [];
+    const seen = new Set<string>();
+    const add = async (
+      name: string,
+      r: Record<string, unknown> | null,
+      depth: number,
+    ) => {
+      if (!r || seen.has(name) || depth > 8) return;
+      seen.add(name);
+      rows.push({
+        where: name,
+        toolCalls: (r.toolCalls as WebRow["toolCalls"] | undefined) ?? [],
+      });
+      for (const sub of (r.subagents as string[] | undefined) ?? []) {
+        await add(sub, await read(sub), depth + 1);
+      }
+    };
+    for (const { name, s } of steps) await add(name, s, 0);
+    webRows.set(sid, rows);
+  }
+  const web = webCounts([...webRows.values()].flat());
   const lines = [
     "# Agent record",
     "",
@@ -558,7 +589,12 @@ async function report(
     `${sum((s) => s.tokens?.cacheRead ?? 0)} cache read, ${
       sum((s) => s.tokens?.cacheWrite ?? 0)
     } cache write. ` +
-    `Cost: $${cost.toFixed(4)} (only turns run through \`ask\` carry a cost).`,
+    `Cost: $${cost.toFixed(4)} (only turns run through \`ask\` carry a cost).` +
+    (web.searches || web.fetches
+      ? ` Web: ${web.searches} search${
+        web.searches === 1 ? "" : "es"
+      }, ${web.fetches} fetch${web.fetches === 1 ? "" : "es"}.`
+      : ""),
   ];
   for (const [sid, steps] of sessions) {
     lines.push(
@@ -587,6 +623,7 @@ async function report(
           `${typeof c === "number" ? `$${c.toFixed(4)}` : ""} |`,
       );
     }
+    lines.push(...webSection(webRows.get(sid) ?? []));
   }
   const out = args.outFile ?? `${projectDir}/export/report.md`;
   await Deno.mkdir(out.replace(/\/[^/]+$/, ""), { recursive: true });

@@ -3,6 +3,7 @@ import { type Entry, resolveToolResultText } from "./transcript.ts";
 import type { Launch } from "./subagents.ts";
 
 import type { Command, StepRecord, ToolCall } from "./schemas.ts";
+import { webCapture } from "./web.ts";
 export type { Command, ToolCall };
 /** What started a step: the same enum as the step record schema. */
 export type Trigger = NonNullable<StepRecord["trigger"]>;
@@ -109,19 +110,22 @@ async function draftFrom(
 
   const results = new Map<
     string,
-    { text: string; isError: boolean; at?: string }
+    { text: string; isError: boolean; at?: string; structured?: unknown }
   >();
   for (const e of es) {
     // Only real user entries carry results (api-request-blob entries hold untimed copies).
     if (e.type !== "user") continue;
-    for (const b of blocks(e)) {
-      if (b.type === "tool_result") {
-        results.set(String(b.tool_use_id), {
-          text: await resolveToolResultText(sessionDir, b),
-          isError: Boolean(b.is_error),
-          at: e.timestamp,
-        });
-      }
+    const trs = blocks(e).filter((b) => b.type === "tool_result");
+    for (const b of trs) {
+      results.set(String(b.tool_use_id), {
+        text: await resolveToolResultText(sessionDir, b),
+        isError: Boolean(b.is_error),
+        at: e.timestamp,
+        // Claude Code's structured result is per entry: only unambiguous with one tool_result in it.
+        // A repeat of the same result without it keeps the earlier one.
+        structured: (trs.length === 1 ? e.raw.toolUseResult : undefined) ??
+          results.get(String(b.tool_use_id))?.structured,
+      });
     }
   }
   const toolCalls: ToolCall[] = [];
@@ -143,12 +147,16 @@ async function draftFrom(
     for (const b of blocks(e)) {
       if (b.type !== "tool_use") continue;
       const r = results.get(String(b.id));
+      const web = r && !r.isError
+        ? webCapture(String(b.name), b.input, r.structured)
+        : undefined;
       toolCalls.push({
         id: String(b.id),
         name: String(b.name),
         input: b.input,
         result: r?.text ?? "",
         isError: r?.isError ?? false,
+        ...(web ? { web } : {}),
         startedAt: e.timestamp,
         endedAt: r?.at,
       });

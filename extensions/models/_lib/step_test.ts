@@ -341,3 +341,52 @@ Deno.test("a synthetic error notice standing alone is still recorded; only the r
   const steps = await buildSteps(es, "/tmp/none", 0, "/p");
   assertEquals(steps.map((s) => [s.trigger, s.output]), [["prompt", "a"], ["continuation", "API Error: Connection lost"]]);
 });
+
+Deno.test("web search and fetch calls carry their structured outcome; other tools do not", async () => {
+  const sr = { query: "q", results: [{ tool_use_id: "srvtoolu_1", content: [{ title: "T", url: "https://e.org" }] }, "summary"], durationSeconds: 2.5, searchCount: 1 };
+  const fr = { bytes: 10, code: 200, codeText: "OK", result: "answer", durationMs: 7, url: "https://e.org/p" };
+  const raw = (id: string, text: string, tur: unknown, isError = false) =>
+    ent({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] }, toolUseResult: tur });
+  const es = [
+    prompt("look it up"),
+    ...asst("m1", [
+      { type: "tool_use", id: "w1", name: "WebSearch", input: { query: "q", mode: "standard" } },
+      { type: "tool_use", id: "w2", name: "WebFetch", input: { url: "https://e.org/p", prompt: "what" } },
+      { type: "tool_use", id: "w3", name: "WebFetch", input: { url: "https://e.org/x", prompt: "what" } },
+      { type: "tool_use", id: "b1", name: "Bash", input: { command: "ls" } },
+    ], "tool_use"),
+    raw("w1", "Web search results for query: q ...", sr),
+    raw("w2", "answer", fr),
+    raw("w3", "Error: 404", "Error: 404", true),
+    result("b1", "a.txt"),
+    ...asst("m2", [{ type: "text", text: "done" }], "end_turn"),
+  ];
+  const [s] = await buildSteps(es, "/tmp/none", 0, "/p");
+  const by = Object.fromEntries(s.toolCalls.map((t) => [t.id, t]));
+  assertEquals(by.w1.web, {
+    kind: "web_search", query: "q", mode: "standard",
+    searches: [{ id: "srvtoolu_1", links: [{ title: "T", url: "https://e.org" }] }], searchCount: 1, durationSeconds: 2.5,
+  });
+  assertEquals(by.w1.result, "Web search results for query: q ...");
+  assertEquals(by.w2.web, { kind: "web_fetch", url: "https://e.org/p", prompt: "what", httpStatus: 200, httpStatusText: "OK", bytes: 10, durationMs: 7 });
+  assertEquals([by.w3.isError, "web" in by.w3, "web" in by.b1], [true, false, false]);
+});
+
+Deno.test("a repeated tool_result without toolUseResult keeps the earlier web capture", async () => {
+  const fr = { bytes: 10, code: 200, codeText: "OK", result: "a", durationMs: 7, url: "https://e.org/p" };
+  const tr = (tur?: unknown) =>
+    ent({
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w1", content: "a" }] },
+      ...(tur ? { toolUseResult: tur } : {}),
+    });
+  const es = [
+    prompt("fetch"),
+    ...asst("m1", [{ type: "tool_use", id: "w1", name: "WebFetch", input: { url: "https://e.org/p", prompt: "p" } }], "tool_use"),
+    tr(fr),
+    tr(),
+    ...asst("m2", [{ type: "text", text: "done" }], "end_turn"),
+  ];
+  const [s] = await buildSteps(es, "/tmp/none", 0, "/p");
+  assertEquals((s.toolCalls[0].web as { httpStatus?: number } | undefined)?.httpStatus, 200);
+});

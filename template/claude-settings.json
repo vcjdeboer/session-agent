@@ -1,7 +1,7 @@
 {
   "claudeMdExcludes": ["**/.claude/CLAUDE.md"],
   "permissions": {
-    "allow": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"]
+    "allow": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "WebSearch", "WebFetch"]
   },
   "hooks": {
     "Stop": [

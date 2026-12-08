@@ -92,7 +92,7 @@ Deno.test("setup keeps the user's own files and settings, adding its parts once"
   assertEquals(await read(dir, "notes.txt"), "mine\n");
   const s = JSON.parse(await read(dir, ".agent-home/.claude/settings.json"));
   assertEquals(s.theme, "dark");
-  assertEquals(s.permissions.allow, ["WebFetch", "Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"]);
+  assertEquals(s.permissions.allow, ["WebFetch", "Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "WebSearch"]);
   const cmds = s.hooks.Stop.flatMap((h: { hooks: { command: string }[] }) => h.hooks.map((x) => x.command));
   assertEquals(cmds.length, 2, JSON.stringify(cmds));
   assertEquals(cmds[0], "echo mine");

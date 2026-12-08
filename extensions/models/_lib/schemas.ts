@@ -25,12 +25,65 @@ export const CommandSchema = z.object({
   endedAt: Iso.optional(),
 }).describe("One shell command the agent ran");
 
+export const WebLinkSchema = z.object({
+  title: z.string(),
+  url: z.string(),
+}).describe("One search hit as Claude Code returned it to the agent");
+
+export const WebSearchCaptureSchema = z.object({
+  kind: z.literal("web_search"),
+  query: z.string().describe("The query the agent sent"),
+  mode: z.string().optional().describe(
+    "Search mode the agent asked for (for example standard, extended)",
+  ),
+  allowedDomains: z.array(z.string()).optional(),
+  blockedDomains: z.array(z.string()).optional(),
+  searches: z.array(z.object({
+    id: z.string().describe("Server-side search id (srvtoolu_…)"),
+    links: z.array(WebLinkSchema),
+  })).describe(
+    "The hits of each server-side search, in order; the summary text the agent read is in result",
+  ),
+  searchCount: z.number().int().optional().describe(
+    "Number of server-side searches (absent in some older entries)",
+  ),
+  durationSeconds: z.number().optional(),
+}).describe(
+  "A WebSearch call: what was asked and which links came back (the pages themselves are not fetched)",
+);
+
+export const WebFetchCaptureSchema = z.object({
+  kind: z.literal("web_fetch"),
+  url: z.string().describe("The URL the agent asked for"),
+  fetchedUrl: z.string().optional().describe(
+    "The URL actually fetched, when it differs (redirect)",
+  ),
+  prompt: z.string().optional().describe(
+    "The question the agent asked about the page",
+  ),
+  offset: z.number().optional(),
+  httpStatus: z.number().int(),
+  httpStatusText: z.string().optional(),
+  bytes: z.number().int().optional().describe("Size of the fetched content"),
+  durationMs: z.number().optional(),
+}).describe(
+  "A WebFetch call: page, question and HTTP outcome; the answer the agent read is in result (the raw page is not kept)",
+);
+
+export const WebCaptureSchema = z.discriminatedUnion("kind", [
+  WebSearchCaptureSchema,
+  WebFetchCaptureSchema,
+]);
+
 export const ToolCallSchema = z.object({
   id: z.string().describe("Tool-use id"),
   name: z.string().describe("Tool name (Bash, Write, Edit, Read, Agent, …)"),
   input: z.unknown().describe("The tool's input, as the agent sent it"),
   result: z.string().describe("The tool's result text (capped like commands)"),
   isError: z.boolean().describe("The tool reported an error"),
+  web: WebCaptureSchema.optional().describe(
+    "For WebSearch and WebFetch: the structured outcome Claude Code stored beside the result (records from 2026.12.08 on)",
+  ),
   startedAt: Iso.optional(),
   endedAt: Iso.optional(),
 }).describe("One tool call");
@@ -353,6 +406,7 @@ export const RESOURCE_SCHEMAS = {
 export type Package = z.infer<typeof PackageSchema>;
 export type Command = z.infer<typeof CommandSchema>;
 export type ToolCall = z.infer<typeof ToolCallSchema>;
+export type WebCapture = z.infer<typeof WebCaptureSchema>;
 export type FileRecord = z.infer<typeof FileRecordSchema>;
 export type Input = z.infer<typeof InputSchema>;
 export type OutsideChange = z.infer<typeof OutsideChangeSchema>;

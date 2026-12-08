@@ -16,7 +16,7 @@ Part of the session-* provenance suite: `session-agent` (converse) → `session-
 | `trigger` | `prompt` (you asked), `notification` (a background task finished and woke the idle agent), `command` (a slash command the agent answered, such as a skill), `message` (another agent reported to it) or `continuation` (it worked on without a new prompt, e.g. after Stop hook feedback) |
 | `output` | the agent's final reply |
 | `commands` | every shell command the agent ran, with its printed result, error flag and times. A result longer than `maxInlineChars` (default 64,000) keeps its head and tail here; the full text is in the `toolOutput` record named in `commands[].toolOutputRecord`, with its SHA-256 (records written before 2026.12.07 used `output` for both) |
-| `toolCalls` | every tool call (read, write, edit, search, subagent…) with full input and result (long results capped the same way). A shell (Bash) call's result is not repeated here: it is in `commands`, under the same `toolUseId` |
+| `toolCalls` | every tool call (read, write, edit, search, subagent…) with full input and result (long results capped the same way). A shell (Bash) call's result is not repeated here: it is in `commands`, under the same `toolUseId`. A `WebSearch` or `WebFetch` call also has `web`: the structured outcome Claude Code stored beside the result (see [Web searches and fetches](#web-searches-and-fetches)) |
 | `files` | every file the step created, changed or deleted: path, SHA-256, size, and whether it was committed. Not committed, but hashed: files over 10 MB, under `data/` (git-ignored in the template), or holding a key or token (`reason: secret`). In a catch-up (one record covering several steps), a file changed again after the step ended, or one a later step of the same catch-up touched or could have written while its command ran, has `reason: changed-later` and no hash: its content at that step is unavailable, and the later step pins it |
 | `inputs` | project files the step only read (with the Read tool, or named as a command argument such as `Rscript fit.R data/input.csv`), with their SHA-256 |
 | `commit` | the git commit made at the end of the step (scripts are pinned here); it holds only the step's own changes. `commitError` explains a commit that failed; recording goes on |
@@ -70,7 +70,7 @@ The recorder name is the behavior's name. `setup` writes, from the files shipped
 | File | What |
 |---|---|
 | `agent-claude`, `ask` | the launchers |
-| `.agent-home/.claude/settings.json` | the clean Claude profile: the allow-list (shell, file read/write/edit, search, subagents), the recording hooks (Stop and SessionEnd), and `claudeMdExcludes` |
+| `.agent-home/.claude/settings.json` | the clean Claude profile: the allow-list (shell, file read/write/edit, search, subagents, web search and fetch), the recording hooks (Stop and SessionEnd), and `claudeMdExcludes` |
 | `CLAUDE.md` | the project instructions, as a marked `session-agent` block |
 | `.gitignore` | ignore rules (transcripts, `data/`, `export/`), as a marked block |
 | `.agent-home/session-agent.conf` | recorder, vault, runner, Claude version, model; tracked by git |
@@ -115,7 +115,7 @@ Then:
   - agent-runner starts Claude with a cleared environment: it passes `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `USER` and a few others, but not variables such as `R_LIBS_USER`, `VIRTUAL_ENV`, `CONDA_PREFIX` or `PYTHONPATH`. R and Python on your `PATH` work; call a project environment by its path (`.venv/bin/python`) or through the project's own setup (`renv` via `.Rprofile`). The recorded environment is captured in the recorder's environment, so keep project environments path-based for both to agree.
 - `./agent-claude` runs interactive Claude Code in the same profile. A Stop hook records every idle point, and a SessionEnd hook records once more when the session closes. A project set up with an earlier version gets the SessionEnd hook by rerunning `setup`.
 - `swamp behavior run recorder record` records manually; it is safe to repeat. Only one record runs at a time: it holds an OS file lock on `.agent-home/record.lock`, which the system releases when the run ends, also after a crash. An overlapping record skips and the next catches up; a record for an `ask` turn waits up to 30 s instead.
-- `swamp behavior run recorder report` writes a readable Markdown summary per session to `export/report.md` (`--input outFile=…` for another place).
+- `swamp behavior run recorder report` writes a readable Markdown summary per session to `export/report.md` (`--input outFile=…` for another place). A session with web calls gets a **Web calls** section: every search and fetch of its steps and subagent turns (query or URL, outcome: links found, or HTTP status, size and time; a call for which Claude Code stored no structured result shows `no links recorded` or `no HTTP details recorded`; web-authored titles are escaped), followed by the links each search returned.
 
 Long sessions:
 
@@ -134,7 +134,7 @@ Long sessions:
 
 ## Clean profile
 
-Claude Code uses the project's own profile in `.agent-home/.claude`, so it sees none of your personal memory, global instructions or plugins, and writes its transcripts inside the project. The profile's `settings.json` allows shell, file read/write/edit, search and subagents.
+Claude Code uses the project's own profile in `.agent-home/.claude`, so it sees none of your personal memory, global instructions or plugins, and writes its transcripts inside the project. The profile's `settings.json` allows shell, file read/write/edit, search, subagents, web search and web fetch.
 
 - `ask` and `agent-claude` set `CLAUDE_CONFIG_DIR=<project>/.agent-home/.claude` and keep your real `HOME`, so swamp keeps its own login and runtime.
 - Claude Code also reads `.claude/CLAUDE.md` from folders above the project (for example your `~/.claude/CLAUDE.md`). The profile excludes those with `claudeMdExcludes`; the project's own `CLAUDE.md` is still used.
@@ -156,6 +156,21 @@ swamp behavior run recorder exportTranscripts --input outDir=/path/for/publicati
 ```
 
 Use `--input`, not `--input-data` (that reads the path as a file). Anonymisation is pattern-based: names or secrets you typed into a prompt yourself are not detected, so read what you publish.
+
+## Web searches and fetches
+
+`WebSearch` and `WebFetch` are allowed. Their calls are recorded like any tool call (input and the result text the agent read), and their `toolCalls[]` entry also gets `web`, read from the structured result Claude Code writes beside the tool result:
+
+| `web.kind` | Fields |
+|---|---|
+| `web_search` | `query`, `mode`, `allowedDomains`, `blockedDomains`; `searches` (each server-side search: its id and the `links` it returned, title and URL); `searchCount`, `durationSeconds` |
+| `web_fetch` | `url` (asked), `fetchedUrl` (when a redirect led elsewhere), `prompt`, `offset`; `httpStatus`, `httpStatusText`, `bytes`, `durationMs` |
+
+**Untrusted content.** Web pages are untrusted input, and the agent that reads them also has the shell and file tools. A page can try to steer it (prompt injection), for example into sending project data out in a fetch URL. Shell `curl` already allowed network access, so this adds little, but it is real. For sensitive projects, remove `WebSearch` and `WebFetch` from the allow-list (`.agent-home/.claude/settings.json`; for `./ask` also the two workflows' `allowedTools`), and review web calls in the report. Existing projects get the two tools in their profile only when `setup` is rerun; the bundled `./ask` workflows allow them from this version on.
+
+**Anonymisation applies to URLs too.** Your user name, home folder and git name/email are replaced everywhere in a record, so a fetched `https://github.com/<you>/repo` is stored as `https://github.com/<user>/repo`. With `anonymise: false` URLs are kept as fetched. Secrets in URL query strings (tokens, signatures) are not detected; do not let the agent fetch such URLs in a recorded project.
+
+What is **not** recorded: the pages themselves. A search returns links and a summary; a fetch returns a small model's answer about the page (in `result`). Neither is reproducible later. When a source matters, have the agent save it (for example download the PDF into the project), so it is hashed with the step. A failed fetch has no `web` (its error text is in `result`). An HTTP error is often not a tool error: a 404 or 403 comes back as a normal result, so `web.httpStatus` is the signal. Claude Code does not follow a redirect to another host: the fetch records the 3xx and the agent fetches the target itself. Subagent transcripts usually carry the structured result too (interactive pilot, 2026.12.08); some do not (a headless `./ask` run's web-fetch subagent, workflow subagents), and those calls keep only input and `result`.
 
 ## Data schemas
 
@@ -199,7 +214,7 @@ The launchers (`agent-claude`, `ask`) run `swamp`, `python3` and the configured 
 - **Record, don't constrain.** No containers, enforced execution paths or blocking hooks: the agent works as it likes, and the record says what it did. Reviewing or publishing the results stays with you.
 - **One project = one folder = one git repo = one swamp repo.** The records live in the project's own swamp datastore.
 - **Recording is free.** It reads Claude Code's own transcript after each step and never calls a model.
-- **Permissions by allow-list.** The agent gets shell, file read/write/edit, search and subagents, through Claude Code's `allowedTools`; never `bypassPermissions`.
+- **Permissions by allow-list.** The agent gets shell, file read/write/edit, search, subagents, web search and web fetch, through Claude Code's `allowedTools`; never `bypassPermissions`.
 - **"Same results" on a rerun** means the same printed results and the same output-file hashes, with numeric tolerance where floating point differs. Environments are captured as interpreter and package versions (enough to generate an renv/uv lockfile); BLAS and system libraries are not pinned.
 
 ## Limits

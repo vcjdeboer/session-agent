@@ -7,7 +7,7 @@ type Job = { name: string; steps: Step[]; dependsOn?: { job: string; condition: 
 type Wf = { id: string; name: string; inputs: { properties: Record<string, unknown>; required?: string[] }; jobs: Job[] };
 
 const load = async (f: string) => parse(await Deno.readTextFile(new URL(`../workflows/${f}`, import.meta.url))) as Wf;
-const ALLOWED = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"];
+const ALLOWED = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "WebSearch", "WebFetch"];
 
 for (const [file, name, resume] of [["session_agent_start.yaml", "@vcjdeboer/session-agent/start", false], ["session_agent_ask.yaml", "@vcjdeboer/session-agent/ask", true]] as const) {
   Deno.test(`${file}: agent-runner run, then record with the run result`, async () => {

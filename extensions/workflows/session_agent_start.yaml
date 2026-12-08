@@ -58,6 +58,8 @@ jobs:
                   - Glob
                   - Grep
                   - Agent
+                  - WebSearch
+                  - WebFetch
     dependsOn: []
   - name: record
     description: Record the turn (prompt, reply, commands, files, environment, subagents)

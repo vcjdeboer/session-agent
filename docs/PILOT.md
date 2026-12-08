@@ -82,3 +82,21 @@ Caveat: agent-runner's own `runResult.output` is the raw reply, not anonymised (
 | A run result without a session id attaches nowhere; `askSessionId` unchanged | After a failed resume (unknown session id, claude exit 1), `askSessionId` stayed `673fbf0c…` |
 | The workflows fail when the agent failed (assert `agent-succeeded` after `record`) | Same run: agent exit 1, recorded, assert failed, workflow exit 1. No API call |
 | `./ask` prints only this call's reply (`--tag turn=<uuid>`, reply from the tagged `runResult`) | A real turn printed `PINEAPPLE`; a failed call (unknown runner) printed nothing and exited 1. The step (`step-0011`), `_global` and the `runResult` all carry the same `tags.turn`. About $0.002 |
+
+## Web capture (8 December 2026, branch feat/web-capture)
+
+Pilot `~/session-agent-pilot5`, extension loaded from the branch (local source), Claude Code 2.1.337, Haiku 5.5. WebSearch and WebFetch on the allow-list.
+
+| Check | Result |
+|---|---|
+| Real transcripts, read-only | 3,118 WebSearch/WebFetch calls in local transcripts: every call with a structured `toolUseResult` is captured and validates (2,690; 8,320 links). The rest: errors, `api-request-blob` copies, subagent transcripts without `toolUseResult` |
+| `./ask` with the registry agent-runner (2026.11.11.1) | **not recorded**: agent-runner does not forward `CLAUDE_CONFIG_DIR`, so the turn ran in the personal profile and its transcript went to `~/.claude/projects`. Known (Lab #5458). The turn's web-fetch subagent stored no `toolUseResult` |
+| `./ask` with the documented local patch | step recorded in the clean profile; WebSearch `web` (10 links), WebFetch `web` (HTTP 200, 6,910 B). $0.015 |
+| Interactive `./agent-claude`, 2 turns + 2 parallel subagents + `/exit` | 4 steps (0001 prompt, 0002 hand-back message, 0003 notification, 0004 prompt), 2 subagent records linked to step-0001, no duplicates after SessionEnd. All 17 web calls captured, **including those inside the subagents**: HTTP 200/302/303/403/404 with sizes and times |
+| HTTP errors | A 404 and 403s come back with `isError: false`; only `web.httpStatus` shows the failure |
+| Redirects | doi.org answered 302 (Claude Code does not follow a cross-host redirect); the agent fetched the target itself |
+| Saved source | `curl` into `sources/…json`: committed with step-0001, record sha256 = the agent's `shasum` (4e23e4dc…) |
+| Schemas | All 7 pilot records validate against the branch schemas |
+| Leak check | 0 hits for personal markers (global CLAUDE.md, memory, email) in the session and subagent transcripts |
+| Report | Web calls table (15 calls in the interactive session) and 48 returned links; header `Web: 4 searches, 13 fetches` |
+| Cosmetic | A pasted prompt is recorded with its `<pasted_content …>` wrapper (typed prompts are clean) |
